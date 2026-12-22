@@ -24,6 +24,7 @@
 import { compileTemplate, parse } from "@vue/compiler-sfc";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import MagicString from "magic-string";
 import path from "node:path";
 import { GosfcError, lineCol, sfcError, withFrame } from "./errors.js";
@@ -779,21 +780,87 @@ async function compileGoBlock(b) {
   return { importPath: block.importPath, synth: block.synth, res, goFiles: res.goFiles };
 }
 
-// The import paths a module imports with go: specifiers, in static and
-// dynamic imports and re-exports (from "go:..." and import("go:...")).
-// Comments and the contents of other strings are skipped as whole tokens,
-// so text that only mentions such an import imports nothing.
-const GO_IMPORT_TOKENS =
-  /<!--[\s\S]*?-->|\/\/[^\n]*|\/\*[\s\S]*?\*\/|\b(?:from|import)\s*\(?\s*(["'])go:([^"'\s]+)\1|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
+// The specifiers a module imports, in static and dynamic imports and
+// re-exports (from "..." and import("...")). Comments and the contents of
+// other strings are skipped as whole tokens, so text that only mentions an
+// import imports nothing.
+const IMPORT_TOKENS =
+  /<!--[\s\S]*?-->|\/\/[^\n]*|\/\*[\s\S]*?\*\/|\b(?:from|import)\s*\(?\s*(["'])([^"'\s]+)\1|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
+
+/** @param {string} code */
+const importSpecs = (code) => [...code.matchAll(IMPORT_TOKENS)].flatMap((m) => m[2] ?? []);
 
 /**
+ * The import paths a module imports with go: specifiers.
  * @param {string} code
  * @returns {string[]}
  */
-export function goImports(code) {
-  const out = [];
-  for (const m of code.matchAll(GO_IMPORT_TOKENS)) if (m[2]) out.push(m[2]);
-  return out;
+export const goImports = (code) => importSpecs(code).flatMap((s) => (s.startsWith("go:") ? s.slice(3) : []));
+
+const SCANNED = /\.(?:vue|astro|[cm]?[jt]sx?)$/;
+
+/**
+ * Adds to files, which has all that is to scan below root, the files outside
+ * it that they import, also through others: components of another package, or
+ * in node_modules.
+ * @param {string[]} files
+ * @param {string} root
+ * @param {{ client?: boolean, serverOnly?: (file: string) => boolean, resolve: (spec: string, importer: string) => Promise<string | null> }} opts
+ */
+async function followImports(files, root, { client, serverOnly, resolve }) {
+  const known = new Set(files);
+  const asked = new Set();
+  /** @param {string} file */
+  const importsOf = async (file) => {
+    let code;
+    try {
+      code = await readFile(file, "utf8");
+    } catch {
+      return [];
+    }
+    const specs = importSpecs(file.endsWith(".astro") && mayHaveGoAstro(code) ? scanAstro(code) : code);
+    for (const m of code.matchAll(/^[ \t]*\/\/goesm:import[ \t]+"([^"\s]+)"/gm)) specs.push(m[1]);
+    const dir = path.dirname(file);
+    const found = specs.map(async (spec) => {
+      if (/^(?:go|node|data|https?):/.test(spec) || asked.has(dir + "\0" + spec)) return "";
+      asked.add(dir + "\0" + spec);
+      if (spec.startsWith(".") && !/(?:^|[\\/])(?:\.\.|node_modules)(?:[\\/]|$)/.test(path.relative(root, path.resolve(dir, spec)))) return "";
+      const id = (await resolve(spec, file).catch(() => null))?.split("?")[0];
+      return id && path.isAbsolute(id) && SCANNED.test(id) ? path.normalize(id) : "";
+    });
+    return Promise.all(found);
+  };
+  for (let next = files.filter((f) => !client || !serverOnly?.(f)); next.length; ) {
+    const found = new Set((await Promise.all(next.map(importsOf))).flat());
+    next = [...found].filter((f) => f && !known.has(f) && !(client && serverOnly?.(f)));
+    for (const f of next) known.add(f);
+    files.push(...next);
+  }
+}
+
+const GO_KEYWORDS = new Set(["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var"]);
+
+/**
+ * What Vite's dependency scanner is shown of an .astro file with Go: the
+ * JavaScript imports of its Go frontmatter and the imports of its other
+ * <script> elements (the scanner would read a Go script as TypeScript).
+ */
+export function scanAstro(code) {
+  const specs = new Set();
+  const fm = /^\s*---go[ \t]*\r?\n([\s\S]*?)^---/m.exec(code);
+  if (fm) {
+    for (const m of fm[1].matchAll(/(?:^|[\s(;])([A-Za-z_]\w*)\s+"([^"\\]+)"/g)) {
+      const p = m[2];
+      if (!GO_KEYWORDS.has(m[1]) && (/^(?:\.{0,2}\/|@)/.test(p) || p.includes(":"))) specs.add(p);
+    }
+  }
+  for (const m of code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/g)) {
+    if (/\slang\s*=\s*(["']?)go\1(?![\w-])/.test(m[1])) continue;
+    const src = /\ssrc\s*=\s*["']([^"']+)["']/.exec(m[1]);
+    if (src) specs.add(src[1]);
+    for (const i of m[2].matchAll(/\b(?:from|import)\s*\(?\s*(["'])([^"']+)\1/g)) specs.add(i[2]);
+  }
+  return [...specs].map((p) => `import ${JSON.stringify(p)};\n`).join("") + "export default {};\n";
 }
 
 /**
@@ -806,11 +873,12 @@ export function goImports(code) {
  *
  * With opts.client, only the Go that can run in the browser: not the
  * frontmatter of .astro files (a Go one, or the go: imports of a TypeScript
- * one), nor the go: imports of the files opts.serverOnly names.
+ * one), nor the go: imports of the files opts.serverOnly names. With
+ * opts.resolve, also the Go of the files outside root that the app imports.
  * @param {string} root
  * @param {import("./gomod.js").GoModule} mod
  * @param {string[]} outDirs
- * @param {{ client?: boolean, serverOnly?: (file: string) => boolean }} [opts]
+ * @param {{ client?: boolean, serverOnly?: (file: string) => boolean, resolve?: (spec: string, importer: string) => Promise<string | null> }} [opts]
  * @returns {Promise<{ blocks: GoBlock[], imports: [string, string][] }>}
  */
 export async function scanGoModule(root, mod, outDirs, opts = {}) {
@@ -827,12 +895,13 @@ export async function scanGoModule(root, mod, outDirs, opts = {}) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (!e.name.startsWith(".") && e.name !== "node_modules" && !outDirs.includes(p)) walk(p);
-      } else if (/\.(?:vue|astro|[cm]?[jt]sx?)$/.test(e.name)) {
+      } else if (SCANNED.test(e.name)) {
         files.push(p);
       }
     }
   };
   walk(root);
+  if (opts.resolve) await followImports(files, root, opts);
 
   const inputs = [];
   /** @type {[string, string][]} */
