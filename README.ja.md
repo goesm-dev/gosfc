@@ -354,7 +354,7 @@ function onRated(stars: number) {
 制限:
 
 * ほかの関数やパッケージを通して emit するイベントや、名前が文字列リテラルでないイベントは宣言されません。宣言されていないイベントを vue-tsc が報告するのは `checkUnknownEvents` のときだけです。
-* Props に埋め込んだ struct のフィールドは props として宣言されません。実行時も Vue の props ではなく、属性から読みます。
+* Props に埋め込んだ struct のフィールドは実行時には Vue の props ですが、vue-tsc が検査する型には宣言されません。
 
 ## ベンチマーク
 
@@ -388,6 +388,7 @@ mise install
 pnpm install
 pnpm test                      # go test ./... と tests/*.test.mjs
 pnpm bench                     # bench/run.mjs：ベンチマークの表を出力し、bench/results-*.svg を書き直す
+pnpm bench:ui                  # bench/ui.mjs：Chromium で画面の初回描画、更新、ヒープを測る
 cd examples/astro && pnpm build   # dist/index.html に「合計: 200」、dist/go/index.html は src/pages/go.astro
 cd examples/astro && pnpm dev
 ```

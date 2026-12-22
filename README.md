@@ -356,7 +356,7 @@ The plugin reads a Go block with `go tool gosfc synth`, as the Vite plugin does;
 Limitations:
 
 * An event the block emits through another function or package, or under a name that is not a string literal, is not declared. vue-tsc reports an undeclared event only with `checkUnknownEvents`.
-* The fields of an embedded struct in Props are not declared as props; at run time they are not Vue props either, and are read from the attributes.
+* The fields of an embedded struct in Props are Vue props at run time, but the types vue-tsc checks do not declare them.
 
 ## Benchmark
 
@@ -390,6 +390,7 @@ mise install
 pnpm install
 pnpm test                      # go test ./... and tests/*.test.mjs
 pnpm bench                     # bench/run.mjs: prints the Benchmark table, rewrites bench/results-*.svg
+pnpm bench:ui                  # bench/ui.mjs: first render, updates and heap of a screen in Chromium
 cd examples/astro && pnpm build   # dist/index.html contains 「合計: 200」, dist/go/index.html is src/pages/go.astro
 cd examples/astro && pnpm dev
 ```

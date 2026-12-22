@@ -245,10 +245,11 @@ function byFirstField(xs) {
   return m;
 }
 
-/** Whether x and y are the same time, or the same bytes. */
+/** Whether x and y are the same time, the same bytes, or maps of the same plain values. */
 function sameData(x, y) {
   if (x instanceof Date) return y instanceof Date && Object.is(x.getTime(), y.getTime());
   if (x instanceof Uint8Array) return y instanceof Uint8Array && x.length === y.length && x.every((b, i) => b === y[i]);
+  if (x instanceof Map) return y instanceof Map && x.size === y.size && [...x].every(([k, v]) => y.has(k) && Object.is(v, y.get(k)));
   return false;
 }
 

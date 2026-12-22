@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileAstro, compileSfc, goPrerender } from "@gosfc/vite";
+import { templateScope } from "../packages/vite/src/compile.js";
 
 const app = fileURLToPath(new URL("./fixtures/app/", import.meta.url));
 const tmp = [];
@@ -48,7 +49,7 @@ button { color: red; }
   const r = await compileSfc(source, file, { root: app });
   assert.match(r.code, /<script setup lang="ts">/);
   assert.match(r.code, /const total = __gosfc\.binding\("total"\);/);
-  assert.match(r.code, /const Increment = __gosfc\.binding\("Increment"\);/);
+  assert.match(r.code, /const Increment = \(\.\.\.args\) => __gosfc\.call\(1, "Increment", args\);/);
   assert.match(r.code, /from "go:example\.com\/fixture\/src\/_gosfc\/tmpcounter_vue"/);
   assert.ok(r.code.startsWith(source.slice(0, source.indexOf("<script"))), "template changed");
   assert.ok(r.code.endsWith(source.slice(source.indexOf("</script>"))), "style changed");
@@ -94,6 +95,72 @@ canvas { height: v-bind(w); }
   assert.doesNotMatch(setup.code, /"(helper|unused)"/, "the lookup returns a binding the template does not use");
 });
 
+test("the glue of a binding follows what the block can do with it", async () => {
+  const source = `<template>
+  <Badge :label="Label()" />
+  <p @click="Swap">{{ Shown() }} {{ limit }} {{ n }} {{ Taken() }}</p>
+</template>
+
+<script setup lang="go">
+import "syscall/js"
+
+//goesm:import "./Badge.vue"
+var Badge js.Value
+
+const limit = 3
+n := 1
+
+func Label() string { return "x" }
+func Shown() string { return "a" }
+func Taken() string { return "b" }
+func Swap() { Shown, n = Label, 2 }
+
+taken := &Taken
+_ = taken
+</script>
+`;
+  const file = component("TmpKinds.vue", source);
+  const r = await compileSfc(source, file, { root: app });
+  // A component and a constant never change, nor does a function that
+  // nothing assigns to; what may change is a ref.
+  assert.match(r.code, /const Badge = __gosfc\.constant\("Badge"\);/);
+  assert.match(r.code, /const limit = __gosfc\.constant\("limit"\);/);
+  assert.match(r.code, /const Label = \(\.\.\.args\) => __gosfc\.call\(\d+, "Label", args\);/);
+  for (const name of ["n", "Shown", "Taken"]) assert.ok(r.code.includes(`const ${name} = __gosfc.binding("${name}");`), name);
+});
+
+test("the glue tells the bridge what the template does with Go", async () => {
+  // 1: it may call Go functions while Vue patches the page; 2: it gives
+  // components or directives values.
+  const { parse } = await import("vue/compiler-sfc");
+  const traits = (template) => {
+    const { descriptor } = parse(`<template>${template}</template>`);
+    return templateScope(descriptor, "/app/Traits.vue").traits;
+  };
+  for (const [want, template] of [
+    [0, `<p :class="Class()" @click="Click">{{ Text() }}</p>`],
+    [0, `<p v-for="x in xs" v-show="x" :key="x"><input v-model="name"></p>`],
+    [0, `<p ref="el"><Icon name="a" /></p>`],
+    [2, `<Icon :name="Name()" />`],
+    [2, `<Icon v-if="ok" :name="Name('x') + (1)" /><Icon v-else v-for="i in n" :name="i" />`],
+    [2, `<Card><template #title="{ x }">{{ x }}</template></Card>`],
+    [2, `<slot :item="Item()" />`],
+    [3, `<Icon :check="Check" />`],
+    [3, `<Icon v-if="ok" :check="{ f: acct.Check }" />`],
+    [3, `<Icon @load="Load" />`],
+    [3, `<Field v-model="name" />`],
+    [3, `<Transition @enter="Enter"><p v-if="ok" /></Transition>`],
+    [3, `<p :ref="(el) => Set(el)" />`],
+    [3, `<div><p v-if="a" /><p v-else :ref="Set" /></div>`],
+    [3, `<p v-bind="attrs" />`],
+    [3, `<p :[name]="x" />`],
+    [3, `<p v-focus="Focus" />`],
+    [3, `<p @vue:mounted="Mounted" />`],
+  ]) {
+    assert.equal(traits(template), want, template);
+  }
+});
+
 test("a template in another file keeps every binding", async () => {
   const source = `<template src="./TmpExt.html"></template>
 
@@ -119,7 +186,7 @@ _ = cart.Total(nil)
 `;
   const file = component("TmpNoBindings.vue", source);
   const r = await compileSfc(source, file, { root: app });
-  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+"\);/);
+  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", 0\);/);
   assert.doesNotMatch(r.code, /__gosfc\.binding/);
 });
 
