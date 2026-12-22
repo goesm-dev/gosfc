@@ -868,17 +868,23 @@ func emits(goSrc string) []string {
 			calls = append(calls, n)
 		}
 	}
-	// isEmitter reports whether e is vue.Emitter() or a variable of which
-	// every value is, seen being the variables already followed.
-	var isEmitter func(e ast.Expr, seen map[types.Object]bool) bool
-	isEmitter = func(e ast.Expr, seen map[types.Object]bool) bool {
+	// follow reports whether every value of e that is not one of the variables
+	// in seen, already followed, is vue.Emitter(), and sets found at one that
+	// is.
+	var follow func(e ast.Expr, seen map[types.Object]bool, found *bool) bool
+	follow = func(e ast.Expr, seen map[types.Object]bool, found *bool) bool {
 		switch e := ast.Unparen(e).(type) {
 		case *ast.CallExpr:
+			var name *ast.Ident
 			switch f := ast.Unparen(e.Fun).(type) {
 			case *ast.Ident:
-				return info.Uses[f] == emitter
+				name = f
 			case *ast.SelectorExpr:
-				return info.Uses[f.Sel] == emitter
+				name = f.Sel
+			}
+			if name != nil && info.Uses[name] == emitter {
+				*found = true
+				return true
 			}
 		case *ast.Ident:
 			o := info.Uses[e]
@@ -887,7 +893,7 @@ func emits(goSrc string) []string {
 			}
 			seen[o] = true
 			for _, v := range values[o] {
-				if !isEmitter(v, seen) {
+				if !follow(v, seen, found) {
 					return false
 				}
 			}
@@ -895,12 +901,17 @@ func emits(goSrc string) []string {
 		}
 		return false
 	}
+	// Variables that are only set to each other have no value at all.
+	isEmitter := func(e ast.Expr) bool {
+		found := false
+		return follow(e, map[types.Object]bool{}, &found) && found
+	}
 	var events []string
 	for _, c := range calls {
-		if isEmitter(c, nil) && events == nil {
+		if isEmitter(c) && events == nil {
 			events = []string{}
 		}
-		if len(c.Args) == 0 || !isEmitter(c.Fun, map[types.Object]bool{}) {
+		if len(c.Args) == 0 || !isEmitter(c.Fun) {
 			continue
 		}
 		if v := info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String && !slices.Contains(events, constant.StringVal(v)) {

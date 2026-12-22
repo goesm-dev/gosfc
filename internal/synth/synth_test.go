@@ -411,7 +411,16 @@ func Send() {
 
 later = vue.Emitter()
 later("later")
-`, []string{"changed", "sent", "later"}},
+
+var here, there func(string, ...any)
+
+func Swap() {
+	here, there = there, here
+	here("swapped")
+}
+
+there = vue.Emitter()
+`, []string{"changed", "sent", "later", "swapped"}},
 		// A variable that is not always an emitter.
 		{`
 import "github.com/goesm-dev/gosfc/vue"
@@ -450,6 +459,15 @@ func Mute() {
 }
 
 done = vue.Emitter()
+
+var ping, pong func(string, ...any)
+
+func Swap() {
+	ping, pong = pong, ping
+	if ping != nil {
+		ping("ping")
+	}
+}
 `, []string{"sent", "twice"}},
 		// An emitter, and no event known by name.
 		{`
