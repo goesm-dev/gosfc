@@ -298,6 +298,32 @@ test("astro build: Go in .astro files without Vue installed", async () => {
   assert.doesNotMatch(js, /hello from Go middleware|GetStaticPaths/);
 });
 
+test("astro dev: a Go frontmatter renders a component that a module exports by name", async (t) => {
+  const require = createRequire(path.join(goOnly, "package.json"));
+  const { dev } = await import(pathToFileURL(require.resolve("astro")).href);
+  const page = path.join(goOnly, "src/pages/named.astro");
+  writeFileSync(
+    page,
+    `---go
+import "syscall/js"
+
+//goesm:import "astro:transitions" ClientRouter
+var ClientRouter js.Value
+---
+<html>
+  <head><title>named</title><ClientRouter fallback="none" /></head>
+  <body></body>
+</html>
+`,
+  );
+  t.after(() => rmSync(page, { force: true }));
+  const server = await dev({ root: goOnly, logLevel: "silent", server: { port: 0 } });
+  t.after(() => server.stop());
+  const r = await fetch(`http://localhost:${server.address.port}/named`);
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /<meta name="astro-view-transitions-fallback" content="none"/);
+});
+
 test("astro dev: a Go frontmatter reads the request, redirects, and declares prerender", async (t) => {
   const require = createRequire(path.join(goOnly, "package.json"));
   const { dev } = await import(pathToFileURL(require.resolve("astro")).href);

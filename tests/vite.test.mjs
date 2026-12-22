@@ -138,6 +138,20 @@ test("//goesm:import: the Go block uses a Vue component and a TypeScript functio
   assert.equal(await renderToString(createSSRApp(built.default)), want);
 });
 
+test("//goesm:import: a functional component keeps its props in the template of a Go block", async (t) => {
+  // Vue knows the props of a functional component by the function's property.
+  const files = {
+    "tmpflag.js": 'import { h } from "vue";\n\nexport const Flag = (props) => h("b", typeof props.isNew + " " + props.isNew);\nFlag.props = { isNew: Boolean };\n',
+    "TmpFlag.vue": '<template>\n  <p><Flag is-new /></p>\n</template>\n\n<script setup lang="go">\nimport "syscall/js"\n\n//goesm:import "./tmpflag.js" Flag\nvar Flag js.Value\n</script>\n',
+  };
+  for (const [f, c] of Object.entries(files)) writeFileSync(src(f), c);
+  t.after(() => Object.keys(files).forEach((f) => rmSync(src(f), { force: true })));
+  const server = await createServer({ root, configFile: false, logLevel: "silent", plugins: plugins(), appType: "custom", server: { middlewareMode: true, hmr: false } });
+  t.after(() => server.close());
+  const { default: Page } = await server.ssrLoadModule("/src/TmpFlag.vue");
+  assert.equal(await renderToString(createSSRApp(Page)), "<p><b>boolean true</b></p>");
+});
+
 test("go: imports from JavaScript compile the package in the importer's Go module", async (t) => {
   t.after(restoreAll);
   const server = await createServer({ root, configFile: false, logLevel: "silent", plugins: plugins(), appType: "custom", server: { middlewareMode: true, hmr: false } });
