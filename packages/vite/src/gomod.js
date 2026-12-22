@@ -5,7 +5,7 @@
 // can run the go command there; the go command does everything else.
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -91,15 +91,51 @@ export function readOnlyGoDirs(moduleDir) {
 }
 
 /**
+ * A string that changes when one of files does, or when a file with the
+ * extension of one joins or leaves its directory: a new .go file is part of
+ * the package.
+ * @param {string[]} files
+ */
+export function goStamp(files) {
+  /** @type {Map<string, Set<string>>} */
+  const kinds = new Map();
+  const out = [];
+  for (const f of files) {
+    const s = statSync(f, { throwIfNoEntry: false });
+    out.push(s ? `${s.mtimeMs}:${s.size}` : "");
+    const dir = path.dirname(f);
+    if (!kinds.has(dir)) kinds.set(dir, new Set());
+    kinds.get(dir).add(path.extname(f));
+  }
+  for (const [dir, exts] of kinds) out.push(filesOf(dir).filter((f) => exts.has(path.extname(f))).join());
+  return out.join("\0");
+}
+
+/** The names in dir without those of Go tests and of files the go command ignores; none when it cannot be read. */
+function filesOf(dir) {
+  try {
+    return readdirSync(dir).filter((f) => !/^[._]|_test\.go$/.test(f));
+  } catch {
+    return [];
+  }
+}
+
+/** The .go files of the package in dir. */
+export const goFilesIn = (dir) =>
+  filesOf(dir)
+    .filter((f) => f.endsWith(".go"))
+    .map((f) => path.join(dir, f));
+
+/**
  * Runs a command and collects its output.
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ cwd: string, input?: string }} opts
+ * @param {{ cwd: string, input?: string, env?: NodeJS.ProcessEnv }} opts env: added to the environment
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
 export function run(cmd, args, opts) {
   return new Promise((resolve, reject) => {
-    const child = execFile(cmd, args, { cwd: opts.cwd, maxBuffer: 256 << 20 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { cwd: opts.cwd, env: { ...process.env, ...opts.env }, maxBuffer: 256 << 20 }, (err, stdout, stderr) => {
       if (err && typeof err.code !== "number") {
         reject(err);
         return;

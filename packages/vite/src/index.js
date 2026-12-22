@@ -52,7 +52,7 @@
 // other pages use.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -69,7 +69,7 @@ import {
   scanAstro,
   scanGoModule,
 } from "./compile.js";
-import { findGoModule } from "./gomod.js";
+import { findGoModule, goStamp } from "./gomod.js";
 import { GoProgram } from "./program.js";
 import { goImportTypes, writeTypes } from "./types.js";
 
@@ -143,8 +143,8 @@ export default function gosfc(options = {}) {
   const programs = new Map();
   /** program -> import path -> virtual id of the package's module */
   const programIds = new Map();
-  /** .go file -> .vue / .astro files, JS modules importing go: and ids of
-   * client scripts of .astro files whose Go code depends on it */
+  /** .go file, or file one embeds -> .vue / .astro files, JS modules importing
+   * go: and ids of client scripts of .astro files whose Go code depends on it */
   const goDependents = new Map();
   /** environment -> the module an import of a file is, in a build (scanGoModule) */
   const resolvers = new Map();
@@ -280,14 +280,72 @@ export default function gosfc(options = {}) {
     }
     await forget(file, new Set([...mods.values()].flat()), true);
   }
-  const addGoDependent = (goFile, id) => {
-    if (!goDependents.has(goFile)) goDependents.set(goFile, new Set());
-    goDependents.get(goFile).add(id);
-  };
+  /**
+   * Watches the files the Go of id is compiled from: an edit then builds
+   * again (vite build --watch) or updates id (dev).
+   */
+  function watchGo(ctx, goFiles, id) {
+    for (const f of goFiles) {
+      if (!goDependents.has(f)) goDependents.set(f, new Set());
+      goDependents.get(f).add(id);
+      ctx.addWatchFile?.(f);
+    }
+  }
 
-  // A compilation is reused while the .vue source and the .go files it was
+  /**
+   * Takes files that were edited, or are new or gone: compiles again the
+   * programs they may be part of, and invalidates what depends on them.
+   * @param {string[]} files
+   * @returns {Promise<{ ids: Set<string>, changed: boolean }>} the ids to
+   *   update, and whether a page is out of date: a module it loaded changed,
+   *   or an error came or went
+   */
+  async function goChanged(files, timestamp = Date.now()) {
+    // A new .go file joins the package of its directory, and one with the
+    // extension of an embedded file may match the same pattern.
+    const partOf = (f) => files.some((c) => c === f || (path.extname(c) === path.extname(f) && (f.endsWith(".go") ? path.dirname(c) === path.dirname(f) : c.startsWith(path.dirname(f) + path.sep))));
+    const errors = (o) => JSON.stringify([o?.error, [...(o?.failed ?? [])]]);
+    // What a program lacks may be a new package, or a file to embed.
+    const mayFix = (o) => (!o || o.error || o.failed.size) && (files.some((c) => c.endsWith(".go")) || errors(o).includes("no matching files found"));
+    const ids = new Set();
+    let changed = false;
+    const reading = [...programs.values()].filter((p) => p.goFiles.some(partOf) || mayFix(p.outcome));
+    const before = reading.map((p) => errors(p.outcome));
+    for (const p of reading) p.invalidate();
+    await Promise.all(reading.map((p) => p.compile().catch(() => {})));
+    for (const [i, p] of reading.entries()) {
+      for (const id of publish(p)) ids.add(id);
+      changed ||= errors(p.outcome) !== before[i];
+    }
+    changed ||= [...ids].some((id) => graphModules(id).length);
+    for (const [f, dependents] of goDependents) {
+      if (!partOf(f)) continue;
+      for (const id of dependents) {
+        ids.add(id);
+        dropCompiled(id);
+        for (const mod of graphModules(id)) mod.graph.invalidateModule(mod.node, new Set(), timestamp, true);
+      }
+    }
+    return { ids, changed };
+  }
+
+  /** Files that came or went, until goMoved takes them. @type {Set<string>} */
+  const moved = new Set();
+  /**
+   * Takes a file that came or went in the dev server, with the others of the
+   * same moment (a checkout): the page reloads if they change it.
+   */
+  async function goMoved(file) {
+    moved.add(file);
+    if (moved.size > 1) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const files = [...moved];
+    moved.clear();
+    if ((await goChanged(files)).changed) server.ws.send({ type: "full-reload" });
+  }
+
+  // A compilation is reused while the .vue source and the files its Go was
   // built from are unchanged.
-  const goStamp = (files) => files.map((f) => (existsSync(f) ? statSync(f).mtimeMs : 0)).join(",");
   async function compile(code, id, env) {
     const key = env + "\0" + id;
     const c = compiled.get(key);
@@ -339,8 +397,12 @@ export default function gosfc(options = {}) {
     return result;
   }
 
-  /** Reports a GosfcError at its .vue / .astro position. */
-  function fail(ctx, e) {
+  /**
+   * Reports the error e of compiling the Go of id, a GosfcError at its .vue /
+   * .astro position. An edit of the files it is compiled from may fix it.
+   */
+  function fail(ctx, e, id) {
+    watchGo(ctx, e?.goFiles ?? [], id);
     if (e && e.name === "GosfcError") {
       ctx.error({ message: e.message, id: e.id, loc: e.loc, frame: e.frame, plugin: "gosfc" });
     }
@@ -364,14 +426,14 @@ export default function gosfc(options = {}) {
     let result;
     try {
       result = await p.lowerImport(importPath, importer);
+    } catch (e) {
+      watchGo(ctx, e.goFiles ?? [], importer);
+      throw e;
     } finally {
       publish(p);
     }
     jsCompiled.set(key, { goFiles: result.goFiles, stamp: goStamp(result.goFiles) });
-    for (const f of result.goFiles) {
-      addGoDependent(f, importer);
-      ctx.addWatchFile?.(f);
-    }
+    watchGo(ctx, result.goFiles, importer);
   }
 
   return {
@@ -467,13 +529,10 @@ export default function gosfc(options = {}) {
           const env = envOf(this);
           result = await cached(env + "\0" + id, script.file, code, () => compileAstroScript(script.file, script.index, { root: config.root, code, register: register(script.file, env), lower: (b) => lower(b, env) }), env);
         } catch (e) {
-          fail(this, e);
+          fail(this, e, id);
         }
         this.addWatchFile(script.file);
-        for (const f of result.goFiles) {
-          addGoDependent(f, id);
-          this.addWatchFile(f);
-        }
+        watchGo(this, result.goFiles, id);
         return { code: result.code, map: null };
       }
       if (id.endsWith(".astro") && !id.includes("?") && !id.startsWith("\0")) {
@@ -494,13 +553,10 @@ export default function gosfc(options = {}) {
         try {
           result = await compileAstroFile(code, id);
         } catch (e) {
-          fail(this, e);
+          fail(this, e, id);
         }
         if (!result) return null;
-        for (const f of result.goFiles) {
-          addGoDependent(f, id);
-          this.addWatchFile(f);
-        }
+        watchGo(this, result.goFiles, id);
         return { code: result.code, map: result.map };
       }
       if (!id.startsWith(PREFIX)) return null;
@@ -535,15 +591,10 @@ export default function gosfc(options = {}) {
       try {
         result = await compile(code, vueFile, envOf(this));
       } catch (e) {
-        fail(this, e);
+        fail(this, e, vueFile);
       }
       if (!result) return null;
-
-      for (const f of result.goFiles) {
-        addGoDependent(f, vueFile);
-        // Rebuild (vite build --watch) and invalidate (dev) on .go changes.
-        this.addWatchFile(f);
-      }
+      watchGo(this, result.goFiles, vueFile);
       return { code: result.code, map: result.map };
     },
 
@@ -562,13 +613,17 @@ export default function gosfc(options = {}) {
     // styles only when only styles changed); it is shown the rewritten source
     // too. A .go edit invalidates the .astro files and client scripts using
     // the package.
-    // A deleted file's Go blocks and go: imports leave the program.
+    // A deleted file's Go blocks and go: imports leave the program. Vite's
+    // HMR passes on edits only: a .go file that is new or gone is taken here,
+    // once for all environments.
     async watchChange(id, change) {
-      if (change.event !== "delete") return;
-      dropCompiled(id);
-      astroImports.delete(id);
-      await forget(id);
-      await forget(id, new Set(), true);
+      if (change.event === "delete") {
+        dropCompiled(id);
+        astroImports.delete(id);
+        await forget(id);
+        await forget(id, new Set(), true);
+      }
+      if (server && change.event !== "update" && envOf(this) === "client") await goMoved(path.resolve(id));
     },
 
     async handleHotUpdate(ctx) {
@@ -600,31 +655,13 @@ export default function gosfc(options = {}) {
         };
         return;
       }
-      if (!ctx.file.endsWith(".go")) return;
-      const mods = [];
-      // The programs reading the file compile again; their changed modules
-      // are invalidated (publish) and updated through Vite's HMR.
-      // A new file joins a package whose files the program reads.
-      const dir = path.dirname(ctx.file);
-      for (const p of programs.values()) {
-        if (p.outcome && !p.outcome.error && !p.goFiles.some((f) => f === ctx.file || path.dirname(f) === dir)) continue;
-        p.invalidate();
-        await p.compile().catch(() => {});
-        for (const id of publish(p)) {
-          const mod = server.moduleGraph.getModuleById(id);
-          if (mod) mods.push(mod);
-        }
-      }
-      for (const v of goDependents.get(ctx.file) ?? []) {
-        dropCompiled(v);
-        const byId = server.moduleGraph.getModuleById(v);
-        for (const mod of [...(server.moduleGraph.getModulesByFile(v) ?? []), ...(byId ? [byId] : [])]) {
-          if (mod.id && !mod.id.includes("?")) {
-            server.moduleGraph.invalidateModule(mod, new Set(), ctx.timestamp, true);
-            mods.push(mod);
-          }
-        }
-      }
+      // The programs reading the file, a .go file or one that Go embeds,
+      // compile again; their changed modules and the components using them
+      // are updated through Vite's HMR.
+      const file = path.resolve(ctx.file);
+      if (!file.endsWith(".go") && ![...programs.values()].some((p) => p.goFiles.includes(file))) return;
+      const { ids } = await goChanged([file], ctx.timestamp);
+      const mods = [...ids].map((id) => server.moduleGraph.getModuleById(id)).filter(Boolean);
       return mods.length ? [...ctx.modules, ...mods] : undefined;
     },
   };
