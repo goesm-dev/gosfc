@@ -156,6 +156,14 @@ export function serverOnly(src, file) {
  * @param {URL} root
  */
 async function loadVue(root) {
+  // Node also looks in NODE_PATH, which the commands pnpm installs set to all
+  // the packages of the workspace. Vite does not, and it has to find the
+  // renderer the integration adds.
+  let dir = fileURLToPath(root);
+  while (!process.versions.pnp && !existsSync(path.join(dir, "node_modules", "@astrojs", "vue"))) {
+    if (dir === path.dirname(dir)) return undefined;
+    dir = path.dirname(dir);
+  }
   let file;
   try {
     file = createRequire(new URL("package.json", root)).resolve("@astrojs/vue");
