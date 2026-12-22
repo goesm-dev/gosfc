@@ -95,6 +95,13 @@ test("vue package: Refs, Computeds, watchers, hooks, v-model, template refs, fun
   await waitText("button.fref-bump", "2");
   assert.equal(await text(".fref-calls"), "2");
 
+  // An event the child emits is the component's own: @click does not also
+  // reach the root element, whose click it would be called for again. A
+  // listener of another event does.
+  await page.click("button.press");
+  await waitText("button.press", "1 1");
+  assert.equal(await text("button.press"), "1 1");
+
   // vue.Expose: the parent calls what the child exposes through its template
   // ref; a Ref reads as its value. Watchers run as their flush option says,
   // and a js.Value is a watch source.

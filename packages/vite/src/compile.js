@@ -162,6 +162,13 @@ export async function compileSfc(code, filename, opts) {
         `import { useGo as __gosfc_useGo } from ${JSON.stringify(RUNTIME_ID)};`,
         `const __gosfc = ${useGo});`,
       ];
+  // The events the block emits, so that Vue does not take a listener of one
+  // for an attribute, which falls through to the root element: @click of the
+  // parent would run for the event and for the click of a root <button>. The
+  // emits option of a plain <script>, which defineEmits would replace,
+  // declares them itself.
+  const emits = synth.emits && !(await declaresEmits(descriptor.script)) ? `defineEmits(${JSON.stringify(synth.emits)});` : "";
+  if (emits) glue.push(emits);
   // A function of the block is a function of the glue, which Vue's compiler
   // sees is one: the template calls it without asking whether it is a ref.
   // A variable, which may change, is a ref.
@@ -224,6 +231,28 @@ async function undeclaredReads(scope, synth, descriptor) {
     return [];
   }
   return scope.reads.filter((r) => !known.has(r.name) && !r.name.startsWith("$"));
+}
+
+/**
+ * Whether the options a plain <script> exports may declare emits: they have
+ * the option, or cannot be read here (a variable, a call, a spread, a computed
+ * key). If these do not, Vue warns in development of the events emitted.
+ * @param {import("@vue/compiler-sfc").SFCScriptBlock | null} script
+ */
+async function declaresEmits(script) {
+  if (!script) return false;
+  const { parseAst } = await import("vite");
+  let ast;
+  try {
+    ast = parseAst(script.content, { lang: script.lang === "tsx" || script.lang === "jsx" ? script.lang : "ts" });
+  } catch {
+    return false; // the Vue tooling reports the plain <script>'s errors
+  }
+  const d = ast.body.find((st) => st.type === "ExportDefaultDeclaration")?.declaration;
+  if (!d) return false;
+  const options = d.type === "CallExpression" && d.callee.name === "defineComponent" ? d.arguments[0] : d;
+  if (options?.type !== "ObjectExpression") return true;
+  return options.properties.some((p) => p.type !== "Property" || p.computed || (p.key.name ?? p.key.value) === "emits");
 }
 
 /** The names a destructuring pattern (or an identifier) declares. */

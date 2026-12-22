@@ -326,8 +326,9 @@ v.Expose("count", 1)
 	}
 }
 
-// The events are the string literals passed to the variables holding
-// vue.Emitter(), under whatever name the block imports the package.
+// The events are the string literals, and the constants set to one, passed
+// to what vue.Emitter() returns, under whatever name the block imports the
+// package.
 func TestEmits(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
@@ -363,6 +364,178 @@ import . "github.com/goesm-dev/gosfc/vue"
 e := Emitter()
 e("dot")
 `, []string{"dot"}},
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+const Closed = "closed"
+
+const (
+	Opened string = "opened"
+	A, B = "a", "b"
+	Long = "lo" + "ng"
+	Last = "last"
+)
+
+emit := vue.Emitter()
+
+func Close() {
+	emit(Closed)
+	emit(Opened, 1)
+	emit(Last)
+	vue.Emitter()("direct")
+	bus.emit("another's")
+	emit(B)
+	emit(Long)
+	emit("update:" + Last, 1)
+	// Not constants, or of another package: their names are not known.
+	emit("update:" + name)
+	emit(bus.Name)
+}
+`, []string{"closed", "opened", "last", "direct", "b", "long", "update:last"}},
+		// A parameter, a variable or a result hides the constant, or the
+		// emitter, of its name where it is declared.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+const (
+	Param  = "param"
+	Second = "second"
+	Local  = "local"
+	Ranged = "ranged"
+	Var    = "var"
+	Result = "result"
+	Inner  = "inner"
+	Shown  = "shown"
+)
+
+emit := vue.Emitter()
+
+func Send(f func(Shown string) interface{}, Param, Second string) (Result string) {
+	Local := Param
+	var Var = Second
+	const Inner = "inside"
+	for _, Ranged := range []string{Local, Var} {
+		emit(Ranged)
+	}
+	emit(Param)
+	emit(Second)
+	emit(Local)
+	emit(Var)
+	emit(Inner)
+	emit(Result)
+	emit(Shown, Local)
+	return
+}
+
+func Call(emit func(string, ...any)) {
+	emit("another function's")
+	func() { emit("another function's too") }()
+}
+
+func Later() {
+	go func(Shown string) { emit(Shown) }("x")
+	emit(Param)
+	{
+		emit := println
+		emit("printed")
+	}
+	emit("changed")
+}
+
+for _, Local := range []string{"a"} {
+	emit(Local)
+}
+
+e := func() func(string, ...any) {
+	e := vue.Emitter()
+	e("made here")
+	return e
+}()
+e("through a result")
+`, []string{"inside", "shown", "param", "changed", "made here"}},
+		// Each name of an assignment has its own value.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit, log := vue.Emitter(), func(string, ...any) {}
+var note, send = log, vue.Emitter()
+var later func(string, ...any)
+
+func Send() {
+	emit("changed")
+	log("click")
+	send("sent")
+	note("focus")
+}
+
+later = vue.Emitter()
+later("later")
+
+var here, there func(string, ...any)
+
+func Swap() {
+	here, there = there, here
+	here("swapped")
+}
+
+there = vue.Emitter()
+`, []string{"changed", "sent", "later", "swapped"}},
+		// A variable that is not always an emitter.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit := vue.Emitter()
+send := vue.Emitter()
+alias := send
+done, ok := quiet()
+next, ptr := vue.Emitter(), vue.Emitter()
+var log, second = quiet()
+
+second("second")
+second = vue.Emitter()
+
+for _, next = range []func(string, ...any){func(string, ...any) {}} {
+	next("next")
+}
+replace(&ptr)
+ptr("ptr")
+
+func Param(emit func(string, ...any)) {
+	emit("param")
+	emit = vue.Emitter()
+}
+
+func Mute() {
+	emit("changed")
+	emit = func(string, ...any) {}
+	emit("click")
+	alias("sent")
+	done("done")
+	copied := emit
+	copied("copied")
+	twice := alias
+	twice("twice")
+}
+
+done = vue.Emitter()
+
+var ping, pong func(string, ...any)
+
+func Swap() {
+	ping, pong = pong, ping
+	if ping != nil {
+		ping("ping")
+	}
+}
+`, []string{"sent", "twice"}},
+		// An emitter, and no event known by name.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit := vue.Emitter()
+
+func Send(name string) { emit(name) }
+`, []string{}},
 		// Another package's Emitter, or none at all.
 		{`
 import "example.com/app/vue"
