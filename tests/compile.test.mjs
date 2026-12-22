@@ -604,7 +604,7 @@ if slug == "" {
   assert.match(fm, /^export const prerender = true;$/m);
   // The setup takes Astro's global; a response the Go gives is the page's.
   assert.match(fm, /const __gosfc = await __gosfc_run\(__gosfc_setup, null, Astro\.props, undefined, Astro\);/);
-  assert.match(fm, /const __gosfc_response = Astro\[Symbol\.for\("gosfc\.response"\)\]; if \(__gosfc_response\) return __gosfc_response;/);
+  assert.match(fm, /const __gosfc_response = __gosfc_response_of\(Astro\); if \(__gosfc_response\) return __gosfc_response;/);
   assert.equal(r.code.split("\n").length, source.split("\n").length, "line count changed");
   const setup = r.modules.find((m) => m.importPath.endsWith("/tmpastroglobal_astro"));
   assert.match(setup.code, / as "GetStaticPaths"/);

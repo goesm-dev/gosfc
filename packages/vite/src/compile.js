@@ -358,7 +358,7 @@ export async function compileAstro(code, filename, opts) {
       synth.props
         ? `import { GosfcSetup as __gosfc_setup, GosfcProps as __gosfc_props } from ${JSON.stringify(id)};`
         : `import { GosfcSetup as __gosfc_setup } from ${JSON.stringify(id)};`,
-      `import { runGo as __gosfc_run } from ${JSON.stringify(ASTRO_RUNTIME_ID)};`,
+      `import { runGo as __gosfc_run${synth.usesAstro ? ", responseOf as __gosfc_response_of" : ""} } from ${JSON.stringify(ASTRO_RUNTIME_ID)};`,
       // The page's exports: functions of the package, and literals Astro
       // reads from the source.
       ...(synth.astroExports ?? []).map((e) =>
@@ -368,7 +368,7 @@ export async function compileAstro(code, filename, opts) {
         ? `const __gosfc = await __gosfc_run(__gosfc_setup, ${synth.props ? "__gosfc_props" : "null"}, Astro.props, ${defaultsArg(synth).slice(2) || "undefined"}, Astro);`
         : `const __gosfc = await __gosfc_run(__gosfc_setup, ${synth.props ? "__gosfc_props" : "null"}, Astro.props${defaultsArg(synth)});`,
       // A response the Go gave with Astro.Respond is the page's answer.
-      ...(synth.usesAstro ? ['const __gosfc_response = Astro[Symbol.for("gosfc.response")]; if (__gosfc_response) return __gosfc_response;'] : []),
+      ...(synth.usesAstro ? ["const __gosfc_response = __gosfc_response_of(Astro); if (__gosfc_response) return __gosfc_response;"] : []),
       ...bindings.map((bd) => `const ${bd.name} = __gosfc(${JSON.stringify(bd.name)});`),
     );
     s.overwrite(fm.fence, fm.fence + "---go".length, "---");
