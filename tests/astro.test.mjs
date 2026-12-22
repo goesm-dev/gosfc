@@ -1,7 +1,7 @@
 // The PoC end to end: Astro -> @astrojs/vue -> @gosfc/vite -> goesm -> Vite,
 // for Vue components with Go and for .astro files with Go.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
@@ -272,10 +272,12 @@ const goOnly = fileURLToPath(new URL("../examples/astro-go/", import.meta.url));
 test("astro build: Go in .astro files without Vue installed", async () => {
   const require = createRequire(path.join(goOnly, "package.json"));
   assert.throws(() => require.resolve("@astrojs/vue"), { code: "MODULE_NOT_FOUND" });
-  const { build } = await import(pathToFileURL(require.resolve("astro")).href);
   const dist = path.join(goOnly, "dist");
   rmSync(dist, { recursive: true, force: true });
-  await build({ root: goOnly, logLevel: "error" });
+  // With the command a project runs, which sets NODE_PATH to all packages of
+  // the workspace when pnpm installed it.
+  const r = spawnSync(path.join(goOnly, "node_modules/.bin/astro"), ["build"], { cwd: goOnly, encoding: "utf8", shell: process.platform === "win32" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
   const html = readFileSync(path.join(dist, "index.html"), "utf8");
   assert.match(html, /<title>GO WITHOUT VUE<\/title>/);
   // The <script lang="go"> and the TypeScript script importing go:.
