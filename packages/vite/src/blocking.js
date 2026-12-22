@@ -108,8 +108,7 @@ const vuePackage = "github.com/goesm-dev/gosfc/vue";
 
 /**
  * The calls of vue.NewComputed whose getter blocks, in the block's package
- * and in the Go packages of the module (not the standard library) it
- * imports, directly or not.
+ * and in the Go packages it imports, directly or not.
  * @param {Program} program
  * @param {string} importPath of the block's package
  * @returns {{ computed: Step, chain: Step[] }[]}
@@ -122,16 +121,19 @@ function blockingComputeds(program, importPath) {
     const p = queue.shift();
     const m = program.byPath.get(p);
     if (!m) continue;
-    const imports = importsOf(m);
+    // Every import is followed: the import path does not tell a package of
+    // the standard library from one of a module named without a dot (module
+    // shop).
+    const { imports, computeds, hasAsync } = factsOf(m);
     for (const target of imports) {
-      if (seen.has(target) || target === vuePackage || !target.split("/")[0].includes(".")) continue;
+      if (seen.has(target) || target === vuePackage) continue;
       seen.add(target);
       queue.push(target);
     }
     // A getter that blocks is async in this module or is a function of a
     // module it imports (vue.NewComputed(pkg.Read)).
-    if (!/\.NewComputed\b/.test(m.code)) continue;
-    if (!hasAsync(m) && !imports.some((t) => t !== vuePackage && hasAsync(program.byPath.get(t)))) continue;
+    if (!computeds) continue;
+    if (!hasAsync && !imports.some((t) => t !== vuePackage && program.byPath.has(t) && factsOf(program.byPath.get(t)).hasAsync)) continue;
     const mod = program.module(p);
     const vue = mod && [...mod.namespaces].find(([, target]) => target === vuePackage)?.[0];
     if (!vue) continue;
@@ -150,9 +152,24 @@ function blockingComputeds(program, importPath) {
   return out;
 }
 
-/** Whether the module m has async functions. @param {GoModuleOutput | undefined} m */
-function hasAsync(m) {
-  return /\basync\b/.test(m?.code ?? "");
+/** @type {WeakMap<GoModuleOutput, { imports: string[], computeds: boolean, hasAsync: boolean }>} */
+const facts = new WeakMap();
+
+/**
+ * What the search for blocking getters needs to know of the module m: what
+ * it imports, whether it may call vue.NewComputed and whether it has async
+ * functions. Read once per lowered module, as the components of a program
+ * share its modules.
+ * @param {GoModuleOutput} m
+ */
+function factsOf(m) {
+  let f = facts.get(m);
+  if (!f) {
+    const imports = importsOf(m);
+    f = { imports, computeds: imports.includes(vuePackage) && /\.NewComputed\b/.test(m.code), hasAsync: /\basync\b/.test(m.code) };
+    facts.set(m, f);
+  }
+  return f;
 }
 
 /** The import paths of the modules m imports. @param {GoModuleOutput} m */
