@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { GosfcError, withFrame } from "./errors.js";
-import { emitTS, goSources } from "./goesm.js";
+import { emitTS, goSources, isPartOf } from "./goesm.js";
 import { goStamp, goTool } from "./gomod.js";
 
 /**
@@ -93,6 +93,16 @@ export class GoProgram {
   /** The files of the user's packages the last compilation read, and go.mod and go.sum. */
   get goFiles() {
     return this.outcome?.goFiles ?? [];
+  }
+
+  /**
+   * The files of goFiles that are changed, or in a package of which one of
+   * changed is or was part.
+   * @param {string[]} changed files that were edited, or are new or gone
+   */
+  filesWith(changed) {
+    const packages = [...this.sources.values()].filter((s) => changed.some((f) => isPartOf(f, s)));
+    return [...this.goFiles.filter((f) => changed.includes(f)), ...packages.flatMap((s) => s.files)];
   }
 
   /**

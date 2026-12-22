@@ -91,23 +91,28 @@ export function readOnlyGoDirs(moduleDir) {
 }
 
 /**
- * A string that changes when one of files does, or when a file with the
- * extension of one joins or leaves its directory: a new .go file is part of
- * the package.
+ * A string that changes when one of files does, the files Go packages are
+ * compiled from, or when a file joins or leaves a package: a .go file in its
+ * directory, or any file in the directories of the files it embeds.
  * @param {string[]} files
  */
 export function goStamp(files) {
-  /** @type {Map<string, Set<string>>} */
-  const kinds = new Map();
-  const out = [];
-  for (const f of files) {
+  const out = files.map((f) => {
     const s = statSync(f, { throwIfNoEntry: false });
-    out.push(s ? `${s.mtimeMs}:${s.size}` : "");
-    const dir = path.dirname(f);
-    if (!kinds.has(dir)) kinds.set(dir, new Set());
-    kinds.get(dir).add(path.extname(f));
+    return s ? `${s.mtimeMs}:${s.size}` : "";
+  });
+  const packages = new Set(files.filter((f) => f.endsWith(".go")).map((f) => path.dirname(f)));
+  for (const dir of packages) out.push(goFilesIn(dir).join());
+  const embedded = new Set();
+  for (const f of files) {
+    if (/\.go$|[\\/]go\.(?:mod|sum)$/.test(f)) continue;
+    // Up to the directory of the package.
+    for (let dir = f; !packages.has(dir) && dir !== path.dirname(dir); ) {
+      dir = path.dirname(dir);
+      embedded.add(dir);
+    }
   }
-  for (const [dir, exts] of kinds) out.push(filesOf(dir).filter((f) => exts.has(path.extname(f))).join());
+  for (const dir of embedded) out.push(filesOf(dir).join());
   return out.join("\0");
 }
 

@@ -104,3 +104,34 @@ test("a file a package embeds", async () => {
   write("text/n.txt", "two");
   await until(value("text.js"), "two");
 });
+
+test("files that match what a package embeds, added and removed", async () => {
+  write("tree/n.go", `package tree
+
+import "embed"
+
+//go:embed files/*/*.txt files/all
+var tree embed.FS
+
+func N() int {
+	n := 0
+	for _, dir := range []string{"files/all", "files/some"} {
+		entries, _ := tree.ReadDir(dir)
+		n += len(entries)
+	}
+	return n
+}
+`);
+  write("tree.js", user("tree"));
+  await until(value("tree.js"), /pattern files\/\*\/\*\.txt: no matching files found/);
+  write("tree/files/some/a.txt", "a");
+  await until(value("tree.js"), /pattern files\/all: no matching files found/);
+  write("tree/files/all/b.json", "{}");
+  await until(value("tree.js"), 2);
+  // Other than the files embedded so far by its extension.
+  write("tree/files/all/c.css", "");
+  await until(value("tree.js"), 3);
+  write("tree/files/some/d.css", "");
+  remove("tree/files/all/b.json");
+  await until(value("tree.js"), 2);
+});

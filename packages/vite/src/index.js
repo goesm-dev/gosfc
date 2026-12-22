@@ -301,15 +301,17 @@ export default function gosfc(options = {}) {
    *   or an error came or went
    */
   async function goChanged(files, timestamp = Date.now()) {
-    // A new .go file joins the package of its directory, and one with the
-    // extension of an embedded file may match the same pattern.
-    const partOf = (f) => files.some((c) => c === f || (path.extname(c) === path.extname(f) && (f.endsWith(".go") ? path.dirname(c) === path.dirname(f) : c.startsWith(path.dirname(f) + path.sep))));
     const errors = (o) => JSON.stringify([o?.error, [...(o?.failed ?? [])]]);
-    // What a program lacks may be a new package, or a file to embed.
-    const mayFix = (o) => (!o || o.error || o.failed.size) && (files.some((c) => c.endsWith(".go")) || errors(o).includes("no matching files found"));
+    // What a program lacks may be a new package.
+    const mayFix = (o) => (!o || o.error || o.failed.size) && files.some((f) => f.endsWith(".go"));
+    const affected = new Set();
     const ids = new Set();
     let changed = false;
-    const reading = [...programs.values()].filter((p) => p.goFiles.some(partOf) || mayFix(p.outcome));
+    const reading = [...programs.values()].filter((p) => {
+      const read = p.filesWith(files);
+      for (const f of read) affected.add(f);
+      return read.length || mayFix(p.outcome);
+    });
     const before = reading.map((p) => errors(p.outcome));
     for (const p of reading) p.invalidate();
     await Promise.all(reading.map((p) => p.compile().catch(() => {})));
@@ -319,7 +321,7 @@ export default function gosfc(options = {}) {
     }
     changed ||= [...ids].some((id) => graphModules(id).length);
     for (const [f, dependents] of goDependents) {
-      if (!partOf(f)) continue;
+      if (!affected.has(f)) continue;
       for (const id of dependents) {
         ids.add(id);
         dropCompiled(id);

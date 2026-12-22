@@ -132,35 +132,65 @@ const TARGET_ENV = { GOOS: "js", GOARCH: "wasm", CGO_ENABLED: "0" };
 const TARGET_TAGS = "-tags=purego,math_big_pure_go";
 
 /**
+ * A Go package on disk: its directory, unless it is not found, the .go files
+ * and the files they embed, the patterns of these (//go:embed), and the
+ * packages it imports.
+ * @typedef {{ dir?: string, files: string[], embeds: string[], imports: string[] }} GoSource
+ */
+
+/**
  * The user's packages goesm reads to lower the packages `patterns`: these and
  * what they import, directly or not, without the packages of GOROOT and the
  * module cache, whose files do not change. A package with errors is among
  * them, and one that is not found, without files.
  * @param {{ moduleDir: string, overlay: Record<string, string>, patterns: string[] }} opts as for emitTS
- * @returns {Promise<Map<string, { files: string[], imports: string[] }>>} by import path; files: the .go files on disk and the files they embed
+ * @returns {Promise<Map<string, GoSource>>} by import path
  */
 export async function goSources(opts) {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "gosfc-"));
   try {
     const [r, readOnly] = await Promise.all([
       writeOverlay(tmp, opts.overlay).then((overlay) =>
-        run("go", ["list", "-e", "-deps", "-json=ImportPath,Dir,Standard,Imports,EmbedFiles", TARGET_TAGS, "-overlay", overlay, "--", ...opts.patterns], { cwd: opts.moduleDir, env: TARGET_ENV }),
+        run("go", ["list", "-e", "-deps", "-json=ImportPath,Dir,Standard,Imports,EmbedPatterns,EmbedFiles", TARGET_TAGS, "-overlay", overlay, "--", ...opts.patterns], { cwd: opts.moduleDir, env: TARGET_ENV }),
       ),
       readOnlyGoDirs(opts.moduleDir),
     ]);
     if (r.code !== 0) throw new Error(`gosfc: go list failed in ${opts.moduleDir}:\n${r.stderr}`);
-    /** @type {{ ImportPath: string, Dir?: string, Standard?: boolean, Imports?: string[], EmbedFiles?: string[] }[]} */
+    /** @type {{ ImportPath: string, Dir?: string, Standard?: boolean, Imports?: string[], EmbedPatterns?: string[], EmbedFiles?: string[] }[]} */
     const packages = JSON.parse(`[${r.stdout.replace(/^\}\r?\n\{/gm, "},\n{")}]`);
     const out = new Map();
     for (const p of packages) {
       if (p.Standard || readOnly.some((d) => p.Dir?.startsWith(d + path.sep))) continue;
       const files = p.Dir ? [...goFilesIn(p.Dir), ...(p.EmbedFiles ?? []).map((f) => path.join(p.Dir, f))] : [];
-      out.set(p.ImportPath, { files, imports: p.Imports ?? [] });
+      out.set(p.ImportPath, { dir: p.Dir, files, embeds: p.EmbedPatterns ?? [], imports: p.Imports ?? [] });
     }
     return out;
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * Whether file, which may be new or gone, is or was part of the package.
+ * @param {string} file an absolute path
+ * @param {GoSource} source
+ */
+export function isPartOf(file, { dir, files, embeds }) {
+  if (!dir) return false;
+  if (files.includes(file) || (file.endsWith(".go") && path.dirname(file) === dir)) return true;
+  if (!embeds.length || !file.startsWith(dir + path.sep)) return false;
+  // A pattern matches the file or a directory it is in.
+  const names = file.slice(dir.length + 1).split(path.sep);
+  return embeds.some((pattern) => {
+    const globs = pattern.replace(/^all:/, "").split("/");
+    return globs.length <= names.length && globs.every((g, i) => globRE(g).test(names[i]));
+  });
+}
+
+/** The RegExp of a name in a pattern of Go's path.Match, a [class] being any character. */
+function globRE(glob) {
+  const part = (t) => (t === "*" ? ".*" : t === "?" || t.length > 1 ? "." : t.replace(/[\\^$.+()|{}[\]]/, "\\$&"));
+  return new RegExp(`^${glob.replace(/\[[^\]]*\]|[^]/g, part)}$`);
 }
 
 /**
