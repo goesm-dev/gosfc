@@ -225,13 +225,13 @@ async function undeclaredReads(scope, synth, descriptor) {
 }
 
 /**
- * Whether the options a plain <script> exports declare emits. Options that
- * cannot be read (a variable, a call, a spread) do when the script has the
- * word: their declaration stays.
+ * Whether the options a plain <script> exports may declare emits: they have
+ * the option, or cannot be read here (a variable, a call, a spread, a computed
+ * key). If these do not, Vue warns in development of the events emitted.
  * @param {import("@vue/compiler-sfc").SFCScriptBlock | null} script
  */
 async function declaresEmits(script) {
-  if (!script || !/\bemits\b/.test(script.content)) return false;
+  if (!script) return false;
   const { parseAst } = await import("vite");
   let ast;
   try {
