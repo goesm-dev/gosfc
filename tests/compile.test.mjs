@@ -220,6 +220,28 @@ test("gosfc-level errors: JS reserved words, <script lang=go>", async () => {
   assert.match(e.message, /<script lang="go"> is not supported/);
 });
 
+test("a Go name the template reads that is a JavaScript global is an error at its declaration", async () => {
+  // Vue leaves a global it allows as it is, whatever the block declares.
+  const source = `<template>
+  <p :title="Date('x')">Map {{ Number }} {{ Math.max(1, 2) }} {{ { Set: 1 }.Set }}</p>
+  <p v-for="String in ['a']" :key="String">{{ String }}</p>
+</template>
+
+<script setup lang="go">
+func Date(s string) string { return s }
+
+Number := 1
+Map, Set, String := 1, 2, 3
+</script>
+`;
+  const e = await compileError(component("TmpGlobals.vue", source), source);
+  const lines = e.message.split("\n").filter((l) => l.startsWith("src/"));
+  assert.deepEqual(
+    lines.map((l) => l.slice(0, l.indexOf(" is also a JavaScript global"))),
+    ["src/TmpGlobals.vue:7:6: Date", "src/TmpGlobals.vue:9:1: Number"],
+  );
+});
+
 test("a name the template reads that nothing declares is an error at its template position", async () => {
   const source = `<template>
   <div v-if="missing" :title="label" @click="Pick($event, $attrs.x)">

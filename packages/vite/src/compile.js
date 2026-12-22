@@ -21,7 +21,7 @@
 //                           a module that runs the lowered block in the browser
 //                           (compileAstroScript)
 
-import { compileTemplate, parse } from "@vue/compiler-sfc";
+import { babelParse, compileTemplate, parse, walkIdentifiers } from "@vue/compiler-sfc";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -98,6 +98,11 @@ export async function compileSfc(code, filename, opts) {
   const tagOffset = code.lastIndexOf("<script", block.loc.start.offset);
   const vb = vueBlock(code, filename, descriptor, opts.root);
   const { importPath, synth, res, goFiles } = await compileGoBlock({ ...vb, lower: opts.lower });
+  const hidden = hiddenByGlobals(vb.scope, synth);
+  if (hidden.length) {
+    const message = (name) => `${name} is also a JavaScript global, which a Vue template reads instead of a name of the block; rename it`;
+    throw new GosfcError(hidden.map((b) => withFrame({ file: filename, line: b.line, column: b.column, message: message(b.name) }, code)), opts.root);
+  }
   const unknown = await undeclaredReads(vb.scope, synth, descriptor);
   if (unknown.length) {
     throw new GosfcError(
@@ -467,7 +472,7 @@ export function templateNames(descriptor, filename) {
  * globals Vue allows (Math, Date, ...) are not read from the context.
  * @param {import("@vue/compiler-sfc").SFCDescriptor} descriptor
  * @param {string} filename
- * @returns {{ names: string[], reads: { name: string, offset: number }[] } | null}
+ * @returns {{ names: string[], reads: { name: string, offset: number }[], code: string } | null} code: the compiled template
  */
 export function templateScope(descriptor, filename) {
   const t = descriptor.template;
@@ -514,8 +519,33 @@ export function templateScope(descriptor, filename) {
   return {
     names: [...names].sort(),
     reads: [...reads].sort((a, b) => a[0] - b[0]).map(([offset, name]) => ({ name, offset })),
+    code: r.code,
   };
 }
+
+/**
+ * The bindings that are named like a global Vue allows in templates (Date,
+ * Number, Map, ...) and that the template reads by that name: Vue takes the
+ * global.
+ * @param {ReturnType<typeof templateScope>} scope
+ * @param {SynthOutput} synth
+ */
+function hiddenByGlobals(scope, synth) {
+  const named = (synth.bindings ?? []).filter((b) => TEMPLATE_GLOBALS.has(b.name) && scope?.code.includes(b.name));
+  if (!named.length) return [];
+  const read = new Set();
+  walkIdentifiers(babelParse(scope.code, { sourceType: "module" }).program, (node, _parent, _stack, isReference, isLocal) => {
+    if (isReference && !isLocal) read.add(node.name);
+  });
+  return named.filter((b) => read.has(b.name));
+}
+
+// The globals Vue allows in templates (isGloballyAllowed of @vue/shared).
+const TEMPLATE_GLOBALS = new Set([
+  "Array", "BigInt", "Boolean", "Date", "Error", "Infinity", "Intl", "JSON", "Map", "Math", "NaN", "Number", "Object",
+  "RegExp", "Set", "String", "Symbol", "console", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+  "isFinite", "isNaN", "parseFloat", "parseInt", "undefined",
+]);
 
 // _ctx.x, or the handler @click="x" of an element: _ctx.x && _ctx.x(...args).
 const CTX_READ = /^_ctx\.([\p{L}_$][\p{L}\p{N}_$]*)(?: && _ctx\.\1\(\.\.\.args\))?$/u;
