@@ -55,6 +55,8 @@ export default function gosfc(options = {}) {
   let command = "";
   /** @type {string | undefined} the project's root directory */
   let root;
+  /** The modules of the routes and middleware written in Go. @type {string[]} */
+  const entries = [];
   return {
     name: "@gosfc/astro",
     hooks: {
@@ -75,10 +77,12 @@ export default function gosfc(options = {}) {
             // The methods (GET, POST, ...) keep their names; GetStaticPaths
             // is getStaticPaths.
             const entrypoint = entryFile(dir, "routes", pkg, `import * as go from ${spec};\nexport * from ${spec};\nexport const getStaticPaths = Reflect.get(go, "GetStaticPaths");\n`);
+            entries.push(entrypoint);
             injectRoute({ pattern, entrypoint, ...(prerender === undefined ? {} : { prerender }) });
           }
           for (const pkg of middleware) {
             const entrypoint = entryFile(dir, "middleware", pkg, `export { OnRequest as onRequest } from ${JSON.stringify("go:" + pkg)};\n`);
+            entries.push(entrypoint);
             addMiddleware({ entrypoint, order: "pre" });
           }
         }
@@ -88,7 +92,7 @@ export default function gosfc(options = {}) {
           if (vue) integrations.push(vue(options.vue));
         }
         const src = config.srcDir && fileURLToPath(config.srcDir);
-        updateConfig({ integrations, vite: { plugins: [gosfcVite({ dts: () => typesFile, serverOnly: (file) => !!src && serverOnly(src, file) })] } });
+        updateConfig({ integrations, vite: { plugins: [gosfcVite({ dts: () => typesFile, serverOnly: (file) => entries.includes(file) || (!!src && serverOnly(src, file)), entries: () => entries })] } });
       },
       // Astro reads a page's prerender option from its source, as
       // `export const prerender = ...`; a Go frontmatter declares it as

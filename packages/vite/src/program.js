@@ -20,12 +20,13 @@
 // does not compile is left out of the program, and its error is reported for
 // its file only; an error in a .go file is every block's error.
 //
-// A build for the browser makes chunks of the app, and goesm divides the
-// modules of the packages for them between the entries that use each
-// declaration (emitTS). That is done once, in the first compilation: the
-// bundler reads modules while it still finds components, so what joins the
-// program later, as the scan did not see it, leaves them as they are (serve),
-// and is an error if they would have to be others for it (tooLate).
+// In a build, the bundler reads modules while it still finds components. What
+// joins the program after its first compilation, as the scan did not see it,
+// leaves the modules read as they are, and is an error if they would have to
+// be others for it (tooLate). A build for the browser makes chunks of the
+// app, and goesm divides the modules of the packages for them between the
+// entries that use each declaration (emitTS): the first compilation's
+// division stays (serve).
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -59,19 +60,25 @@ export class GoProgram {
   /**
    * @param {import("./gomod.js").GoModule} mod
    * @param {() => Promise<{ blocks: GoBlock[], imports: [string, string][] }>} [scan] the blocks and the imports (import path, importing file) to start with
-   * @param {boolean} [divide] whether to serve the modules divided between the entries
+   * @param {{ divide: boolean }} [once] for a build that reads each module once, and whether to serve the modules divided between the entries
    */
-  constructor(mod, scan, divide = false) {
+  constructor(mod, scan, once) {
     this.mod = mod;
-    this.divide = divide;
+    this.once = once;
     /**
-     * The divided modules of the first compilation, the code of its whole
-     * ones by import path, and its entries: the import path of each block with
-     * its Go, and the packages imported from JavaScript. Null in a program
-     * that is not divided.
-     * @type {{ parts: GoModuleOutput[], whole: Map<string, string>, blocks: Map<string, string>, imports: string[], served: boolean } | null}
+     * Of a build that reads each module once, the first compilation: the
+     * divided modules if it has any, the code of the whole ones by import
+     * path, and the entries: the import path of each block with its Go, and
+     * the packages imported from JavaScript.
+     * @type {{ parts?: GoModuleOutput[], whole: Map<string, string>, blocks: Map<string, string>, imports: string[], served: boolean } | null}
      */
-    this.divided = null;
+    this.first = null;
+    /**
+     * The modules the builds that are still reading them have: the name of
+     * the environment -> import path -> code.
+     * @type {Map<string | undefined, Map<string, string>>}
+     */
+    this.loaded = new Map();
     /** @type {Map<string, GoBlock>} import path -> block */
     this.blocks = new Map();
     /** @type {Map<string, Set<string>>} package imported from JavaScript -> the files importing it */
@@ -161,9 +168,9 @@ export class GoProgram {
    */
   serve() {
     const { modules } = this.outcome;
-    if (!this.divided) return modules;
-    const { parts, served } = this.divided;
-    this.divided.served = true;
+    if (!this.first?.parts) return modules;
+    const { parts, served } = this.first;
+    this.first.served = true;
     if (!served) return parts;
     /** @type {Map<string, GoModuleOutput>} */
     const all = new Map();
@@ -184,37 +191,55 @@ export class GoProgram {
   }
 
   /**
-   * Whether the package importPath joined a divided program after its first
+   * Records that the build of an environment has read the module m.
+   * @param {GoModuleOutput} m
+   * @param {string | undefined} name the environment's
+   */
+  load(m, name) {
+    if (!this.once) return;
+    if (!this.loaded.has(name)) this.loaded.set(name, new Map());
+    this.loaded.get(name).set(m.importPath, m.code);
+  }
+
+  /**
+   * Whether the package importPath joined the program after its first
    * compilation, or is a block whose Go is not what was compiled then.
    * @param {string} importPath
    */
   joined(importPath) {
-    const { parts, blocks } = this.divided;
+    const { whole, blocks } = this.first;
     const block = this.blocks.get(importPath);
-    return block ? blocks.get(importPath) !== block.go : !parts.some((m) => m.importPath === importPath);
+    return block ? blocks.get(importPath) !== block.go : !whole.has(importPath);
   }
 
   /**
    * Why the package importPath, a block or, with js, one that JavaScript
-   * imports, cannot join a divided program after its first compilation: the
-   * modules served would have to be others with it, such as one that keeps a
-   * method the package calls. Undefined if it can, or was there from the
-   * start.
+   * imports, cannot join the program of a build after its first compilation:
+   * modules the bundler has, or in a divided program is to have, would have
+   * to be others with it, such as one that keeps a method the package calls.
+   * Undefined if it can, or was there from the start.
    * @param {string} importPath
    * @param {boolean} [js]
    */
   tooLate(importPath, js) {
-    if (!this.divided) return undefined;
-    const { whole, imports } = this.divided;
-    let changed = [];
-    if (this.joined(importPath)) changed = this.outcome.modules.filter((m) => !this.joined(m.importPath) && whole.get(m.importPath) !== m.code).map((m) => m.importPath);
-    // The modules of a package only Go imports have Go's own functions, not
+    if (!this.first) return undefined;
+    const { parts, whole, imports } = this.first;
+    const joined = this.joined(importPath);
+    // The modules of a package only Go imported have Go's own functions, not
     // those JavaScript can call.
-    else if (js && !imports.includes(importPath)) changed = [importPath];
+    const exported = js && !imports.includes(importPath);
+    let changed = [];
+    if (parts) {
+      if (joined) changed = this.outcome.modules.filter((m) => !this.joined(m.importPath) && whole.get(m.importPath) !== m.code).map((m) => m.importPath);
+      else if (exported) changed = [importPath];
+    } else if (joined || exported) {
+      const loaded = [...this.loaded.values()];
+      changed = this.outcome.modules.filter((m) => loaded.some((l) => (l.get(m.importPath) ?? m.code) !== m.code)).map((m) => m.importPath);
+    }
     if (!changed.length) return undefined;
     changed.reverse(); // the packages of the app come after those they import
     const list = changed.slice(0, 3).join(", ") + (changed.length > 3 ? ` and ${changed.length - 3} more` : "");
-    return `the Go of the app is already compiled, and ${list} would be compiled differently with it. Import it, with a path that is not computed, in a file below Vite's root.`;
+    return `the Go of the app is already compiled, and ${list} would be compiled differently with it. Import it, with a path that is not computed, in a file below Vite's root, or name its file in the plugin's entries option.`;
   }
 
   /**
@@ -339,14 +364,13 @@ export class GoProgram {
     const failed = new Map();
     for (;;) {
       if (!active.size && !imports.length) return done({ modules: [], runtime: [], failed, error: null });
-      const res = await emitTS({ goesm, ...input(active), parts: this.divide });
+      const res = await emitTS({ goesm, ...input(active), parts: this.once?.divide && !this.first });
       if (!res.ok && res.diagnostics.some((d) => /expected exactly one package/.test(d.message))) {
         // goesm before v0.0.1-beta.5 lowers one package at a time.
         res.diagnostics = [{ message: "gosfc needs goesm v0.0.1-beta.5 or newer, which builds several packages as one program: go get -tool github.com/goesm-dev/goesm/cmd/goesm@latest" }];
       }
       if (res.ok) {
-        if (res.parts) this.divided = { parts: res.parts, whole: new Map(res.modules.map((m) => [m.importPath, m.code])), blocks: new Map([...active].map(([p, b]) => [p, b.go])), imports, served: false };
-        this.divide = false;
+        if (this.once) this.first ??= { parts: res.parts, whole: new Map(res.modules.map((m) => [m.importPath, m.code])), blocks: new Map([...active].map(([p, b]) => [p, b.go])), imports, served: false };
         return done({ modules: res.modules, runtime: res.runtime, failed, error: null });
       }
       // The errors of blocks leave those blocks out; any other error is the

@@ -124,12 +124,14 @@ function vueMainFile(id) {
 const envOf = (ctx) => (ctx?.environment?.config?.consumer === "client" ? "client" : "server");
 
 /**
- * @param {{ dts?: string | false | (() => string | undefined), serverOnly?: (file: string) => boolean }} [options]
+ * @param {{ dts?: string | false | (() => string | undefined), serverOnly?: (file: string) => boolean, entries?: () => string[] }} [options]
  *   dts: where to write the types of go: imports (types.js), relative to
  *   Vite's root; gosfc.d.ts unless set, false for nowhere.
  *   serverOnly: whether a JavaScript or TypeScript file runs on the server
  *   only (such as Astro's endpoints and middleware), so that the browser's
  *   program starts without its go: imports.
+ *   entries: files of the app that the scan of Vite's root does not find, as
+ *   they are in a hidden directory.
  * @returns {import("vite").Plugin}
  */
 export default function gosfc(options = {}) {
@@ -152,7 +154,7 @@ export default function gosfc(options = {}) {
   /** .vue file -> last successful compilation, keyed by its source */
   const compiled = new Map();
 
-  const setModule = (id, code, map, pure = false) => modules.set(id, { code, map, pure });
+  const setModule = (id, code, map, pure = false, loaded = undefined) => modules.set(id, { code, map, pure, loaded });
 
   /**
    * The program of the Go module of file in the environment env, which
@@ -169,14 +171,15 @@ export default function gosfc(options = {}) {
     let p = programs.get(key);
     if (!p) {
       const outDirs = [path.resolve(config.root, config.build.outDir)];
-      const client = env === "client";
-      const divide = client && config.command === "build" && !config.build.watch;
-      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, { ...(client && { client, serverOnly: options.serverOnly }), resolve: resolvers.get(env) }), divide);
+      const { entries, serverOnly } = options;
+      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, { env, serverOnly, resolve: resolvers.get(env), entries: entries?.() }), once() ? { divide: env === "client" } : undefined);
       programs.set(key, p);
       programIds.set(p, new Map());
     }
     return p;
   }
+  /** Whether this is a build that reads each module once. */
+  const once = () => config.command === "build" && !config.build.watch;
   /** The programs of the Go module at dir, in every environment. */
   const programsOf = (dir) => [...programs].filter(([k]) => k.slice(k.indexOf("\0") + 1) === dir).map(([, p]) => p);
   const idOf = (program, importPath) => programIds.get(program)?.get(importPath);
@@ -200,7 +203,7 @@ export default function gosfc(options = {}) {
       });
       const id = ids.get(m.importPath);
       if (modules.get(id)?.code !== code) changed.add(id);
-      setModule(id, code, m.map, m.pure);
+      setModule(id, code, m.map, m.pure, (name) => program.load(m, name));
     }
     for (const f of o.runtime) setModule(RT_PREFIX + f.file, f.code, null);
     writeGoTypes();
@@ -252,9 +255,11 @@ export default function gosfc(options = {}) {
    * (imports), and compiles the program again without them, as a .go edit
    * does: what left no longer makes shared functions async or keeps methods.
    * A file has the same blocks and imports in every environment, so every
-   * program of its Go module forgets them.
+   * program of its Go module forgets them. A build keeps them, as it has
+   * already read modules of the program.
    */
   async function forget(file, keep = new Set(), imports = false) {
+    if (once()) return;
     const mod = findGoModule(path.dirname(file));
     for (const p of mod ? programsOf(mod.dir) : []) {
       if (!(imports ? p.forgetImports(file, keep) : p.forget(file, keep))) continue;
@@ -484,6 +489,10 @@ export default function gosfc(options = {}) {
       });
     },
 
+    buildEnd() {
+      for (const p of programs.values()) p.loaded.delete(this.environment?.name);
+    },
+
     async resolveId(source, importer) {
       if (RUNTIME_FILES.has(source)) return source;
       if (parseAstroScriptId(source)) return source;
@@ -564,6 +573,7 @@ export default function gosfc(options = {}) {
       if (!id.startsWith(PREFIX)) return null;
       const m = modules.get(id);
       if (!m) return null;
+      m.loaded?.(this.environment?.name);
       // Unused, a pure module is left out, with what it would run.
       return { code: m.code, map: m.map, ...(m.pure && { moduleSideEffects: false }) };
     },

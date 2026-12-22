@@ -280,6 +280,8 @@ export function getStaticPaths() {
 
 A Go function returns its results to JavaScript directly, or a Promise of them when goesm finds that it may block: it waits on a channel, a mutex, `time.Sleep` or an imported Promise, or calls a function that does, including through an interface method or a function value of which some implementation in the program blocks. The server's program is the Go of every frontmatter, endpoint and middleware, so a function value that blocks in one of them makes the calls through values of its type async in all of them.
 
+A build compiles the Go of the files in Vite's root, and of what these import, before Vite reads the first module. Go that it finds later, such as a component outside the root that only `import.meta.glob` names, is an error if the modules Vite has read would be compiled differently with it. Name such files in the plugin's options, `gosfc({ entries: () => [file] })`, with their absolute paths.
+
 TypeScript sees the types of these imports. With goesm v0.0.1-beta.8 or later, gosfc declares each package JavaScript imports with `go:` as a module, from the declaration file of its exports that goesm writes (`goesm emit-ts -dts`):
 
 ```ts
