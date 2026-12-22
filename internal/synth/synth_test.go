@@ -284,6 +284,8 @@ func Set() { n = Plain() }
 func Listed() int { return 1 }
 func Middle() int { return 2 }
 func Pointer() int { return 3 }
+func Wrapped() int { return 4 }
+func WrappedPointer() int { return 5 }
 func Compared() bool { return Compared == nil }
 func Passed() { use(Passed, n) }
 func Swap() {
@@ -293,6 +295,8 @@ func Swap() {
 		B = A
 	}
 	p := &Pointer
+	p = &(WrappedPointer)
+	((Wrapped)) = Plain
 	_ = p
 }
 func use(f func(), n int) {}
@@ -303,7 +307,7 @@ func use(f func(), n int) {}
 			got = append(got, b.Name)
 		}
 	}
-	if want := []string{"B", "Listed", "Middle", "Pointer"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"B", "Listed", "Middle", "Pointer", "Wrapped", "WrappedPointer"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("assigned = %v, want %v", got, want)
 	}
 }

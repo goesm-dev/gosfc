@@ -524,7 +524,7 @@ function templateTraits(ast) {
         // transition's hook), a function given as a prop.
         if (component && p.name !== "slot") {
           traits |= PASSES_ON;
-          if (p.name !== "bind" || !p.exp || passesName(p.exp)) traits |= CALLS_IN_PATCH;
+          if (p.name !== "bind" || !p.exp || passesFunction(p.exp)) traits |= CALLS_IN_PATCH;
         }
         if (p.name === "slot") traits |= PASSES_ON;
         // A function ref, and what an object or a computed name may hold;
@@ -539,10 +539,14 @@ function templateTraits(ast) {
   return traits;
 }
 
-/** Whether a compiled expression passes a name of the component on without calling it. */
-function passesName(exp) {
+/**
+ * Whether a compiled expression may hold a function that calls Go: a name of
+ * the component that it passes on without calling it, or a function written in
+ * the expression, also as a method of an object.
+ */
+function passesFunction(exp) {
   const text = (e) => (typeof e === "string" ? e : typeof e === "symbol" ? " " : typeof e.content === "string" ? e.content : (e.children ?? []).map(text).join(""));
-  return /_ctx\.[\p{L}_$][\p{L}\p{N}_$]*(?!\s*\()(?![\p{L}\p{N}_$])/u.test(text(exp));
+  return /_ctx\.[\p{L}_$][\p{L}\p{N}_$]*(?!\s*\()(?![\p{L}\p{N}_$])|=>|\bfunction\b|\)\s*\{/u.test(text(exp));
 }
 
 // _ctx.x, or the handler @click="x" of an element: _ctx.x && _ctx.x(...args).

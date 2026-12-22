@@ -803,8 +803,9 @@ func blankLine(src string) bool {
 
 // assigned are the names the code of the block may assign to or take the
 // address of: an identifier on the left of an assignment, also in a list
-// (a, b = f()), with ++ and the like, or after &. The scan does not resolve
-// scopes, so the name of a local variable or of a field may be among them.
+// (a, b = f()) or in parentheses, or after &. The scan does not resolve
+// scopes or expressions, so there may be more names among them: of local
+// variables, of fields, of arguments.
 func assigned(items []item) map[string]bool {
 	out := map[string]bool{}
 	for _, it := range items {
@@ -812,7 +813,11 @@ func assigned(items []item) map[string]bool {
 			if t.tok != token.IDENT {
 				continue
 			}
-			if i > 0 && it.toks[i-1].tok == token.AND {
+			before := i - 1
+			for before >= 0 && it.toks[before].tok == token.LPAREN {
+				before--
+			}
+			if before >= 0 && it.toks[before].tok == token.AND {
 				out[t.lit] = true
 				continue
 			}
@@ -820,7 +825,7 @@ func assigned(items []item) map[string]bool {
 		list:
 			for _, n := range it.toks[i+1:] {
 				switch n.tok {
-				case token.COMMA, token.IDENT, token.PERIOD:
+				case token.COMMA, token.IDENT, token.PERIOD, token.LPAREN, token.RPAREN:
 					continue
 				case token.ASSIGN:
 					out[t.lit] = true
