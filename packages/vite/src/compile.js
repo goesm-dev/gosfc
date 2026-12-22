@@ -797,7 +797,21 @@ const importSpecs = (code) => [...code.matchAll(IMPORT_TOKENS)].flatMap((m) => m
  * @param {string} code
  * @returns {string[]}
  */
-export const goImports = (code) => importSpecs(code).flatMap((s) => (s.startsWith("go:") ? s.slice(3) : []));
+export const goImports = (code) => (GO_IMPORT.test(code) ? importSpecs(code).flatMap((s) => (s.startsWith("go:") ? s.slice(3) : [])) : []);
+const GO_IMPORT = /["']go:/; // quick test
+
+/**
+ * The import paths the TypeScript and JavaScript <script> blocks of a .vue
+ * file import with go: specifiers.
+ * @param {string} code
+ * @param {string} filename
+ * @returns {string[]}
+ */
+export function vueGoImports(code, filename) {
+  if (!GO_IMPORT.test(code)) return [];
+  const { script, scriptSetup } = parse(code, { filename, sourceMap: false }).descriptor;
+  return [script, scriptSetup].flatMap((s) => (s && s.lang !== "go" ? goImports(s.content) : []));
+}
 
 const SCANNED = /\.(?:vue|astro|[cm]?[jt]sx?)$/;
 
@@ -918,6 +932,7 @@ export async function scanGoModule(root, mod, outDirs, opts = {}) {
     }
     try {
       if (file.endsWith(".vue")) {
+        for (const i of vueGoImports(code, file)) imports.push([i, file]);
         if (!mayHaveGoSetup(code)) continue;
         const { descriptor, errors } = parse(code, { filename: file, sourceMap: false });
         if (!errors.length && descriptor.scriptSetup?.lang === "go") inputs.push(vueBlock(code, file, descriptor, root));
