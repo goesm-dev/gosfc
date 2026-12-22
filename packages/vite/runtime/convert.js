@@ -15,42 +15,6 @@
 // or else like encoding/json (the json tag name, or the field name). Field
 // Route is also read from the prop `route`, and from its kebab-case form.
 
-const noop = () => {};
-
-/**
- * Wraps a binding value for JavaScript: a function reports every call
- * through `changed`, once it has returned (or its Promise has settled).
- * @param {unknown} x
- * @param {() => void} [changed]
- */
-export function fromGo(x, changed = noop) {
-  if (typeof x !== "function" || changed === noop) return x;
-  return (...args) => {
-    let r;
-    try {
-      r = x(...args);
-    } catch (e) {
-      changed();
-      throw e;
-    }
-    if (r instanceof Promise) {
-      // A blocking Go function (channels, ...) returns a Promise.
-      return r.then(
-        (v) => {
-          changed();
-          return v;
-        },
-        (e) => {
-          changed();
-          throw e;
-        },
-      );
-    }
-    changed();
-    return r;
-  };
-}
-
 // The names a field's prop arrives under, by the field keys of a zero Props
 // value: the key itself, the name Vue normalizes the declared name to
 // (camelize, so a json tag such as "display-name" is the prop displayName),
@@ -76,20 +40,13 @@ export function propNames(zero) {
 }
 
 /**
- * The value given for a field under one of its names, or undefined. The
- * declared props take precedence over the attributes.
+ * The value given for a field under one of its names, or undefined.
  * @param {[string, string, string]} n
  * @param {Record<string, unknown>} attrs
- * @param {Record<string, unknown>} [declared]
  */
-export function propValue([key, name, kebab], attrs, declared) {
-  for (const k of [key, name]) {
-    if (declared && k in declared) return declared[k];
-    // Vue tracks a read of attrs, not an `in`: read first.
-    const v = attrs[k];
-    if (v !== undefined || k in attrs) return v;
-  }
-  return declared && kebab in declared ? declared[kebab] : attrs[kebab];
+export function propValue([key, name, kebab], attrs) {
+  if (key in attrs) return attrs[key];
+  return name in attrs ? attrs[name] : attrs[kebab];
 }
 
 /**
@@ -98,13 +55,12 @@ export function propValue([key, name, kebab], attrs, declared) {
  * @param {Record<string, unknown>} zero the block's zero Props value, as JavaScript sees it
  * @param {Record<string, unknown>} attrs
  * @param {Record<string, string>} [defaults] the `default` tags, by key
- * @param {Record<string, unknown>} [declared] the declared props, which take precedence over attrs
  */
-export function readProps(zero, attrs, defaults = {}, declared) {
+export function readProps(zero, attrs, defaults = {}) {
   const props = { ...zero };
   for (const n of propNames(zero)) {
     const key = n[0];
-    const a = propValue(n, attrs, declared);
+    const a = propValue(n, attrs);
     if (a !== undefined) props[key] = propToGo(zero[key], a);
     else if (key in defaults) props[key] = defaultToGo(zero[key], defaults[key]);
   }
@@ -132,7 +88,7 @@ export function defaultToGo(zero, d) {
 // The ABI converts numbers and strings itself (an int field takes "3");
 // a boolean attribute is present ("") or the string "true", and a 64-bit
 // integer is read exactly.
-function propToGo(zero, a) {
+export function propToGo(zero, a) {
   switch (typeof zero) {
     case "boolean":
       return a === "" || a === true || a === "true";

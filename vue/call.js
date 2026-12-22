@@ -11,10 +11,10 @@ export function call(f, ...args) {
 
 // expose(inst, name, get) adds the property name to what the component
 // instance inst, the one being set up, exposes (vue.Expose): reading it calls
-// get, and shows its value as the bridge shows the template a value (runtime/bridge.js gives the instance
-// gosfcExposed and gosfcShow).
+// get, and shows its value as the bridge shows the template a value
+// (runtime/bridge.js gives the instance gosfc). What an instance exposes is
+// Vue's inst.exposed, as defineExpose sets it.
 export function expose(inst, name, get) {
-  const exposed = inst?.gosfcExposed;
-  if (!exposed) throw new Error("vue.Expose must be called from the top level of a <script setup lang=\"go\"> block");
-  Object.defineProperty(exposed, name, { enumerable: true, configurable: true, get: () => inst.gosfcShow(get()) });
+  if (!inst?.gosfc) throw new Error("vue.Expose must be called from the top level of a <script setup lang=\"go\"> block");
+  Object.defineProperty((inst.exposed ??= {}), name, { enumerable: true, configurable: true, get: () => inst.gosfc.show(get()) });
 }

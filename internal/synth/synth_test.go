@@ -397,7 +397,7 @@ z := 1
 	for _, b := range out.Bindings {
 		names = append(names, b.Name+":"+b.Kind)
 	}
-	if got := strings.Join(names, " "); got != "Badge:var formatPrice:func label:var" {
+	if got := strings.Join(names, " "); got != "Badge:import formatPrice:func label:var" {
 		t.Errorf("bindings = %s", got)
 	}
 }

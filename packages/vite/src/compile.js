@@ -142,6 +142,7 @@ export async function compileSfc(code, filename, opts) {
   const hash = createHash("sha256");
   for (const m of res.modules) if (m.importPath === importPath) hash.update(m.code);
   const version = JSON.stringify(hash.digest("hex").slice(0, 16));
+  const useGo = `__gosfc_useGo(__gosfc_setup, ${version}, ${vb.scope?.traits ?? CALLS_IN_PATCH | PASSES_ON}`;
   const glue = synth.props
     ? [
         "",
@@ -151,20 +152,27 @@ export async function compileSfc(code, filename, opts) {
         // attributes (class, style, listeners) fall through to the root
         // element: a bool field as a Boolean prop, a field with a default
         // tag with its default (the bridge reads the zero Props value).
-        `const __gosfc_in = defineProps(__gosfc_propOptions(__gosfc_props, ${JSON.stringify(propNames(synth))}${defaultsArg(synth)}));`,
-        `const __gosfc = __gosfc_useGo(__gosfc_setup, ${version}, __gosfc_props${defaultsArg(synth) || ", undefined"}, __gosfc_in);`,
+        `const __gosfc_in = defineProps(__gosfc_propOptions(__gosfc_props${defaultsArg(synth)}));`,
+        `const __gosfc = ${useGo}, __gosfc_props, __gosfc_in);`,
       ]
     : [
         "",
         `import { GosfcSetup as __gosfc_setup } from ${JSON.stringify("go:" + importPath)};`,
         `import { useGo as __gosfc_useGo } from ${JSON.stringify(RUNTIME_ID)};`,
-        `const __gosfc = __gosfc_useGo(__gosfc_setup, ${version});`,
+        `const __gosfc = ${useGo});`,
       ];
-  // What the block exposes with vue.Expose (an empty object closes the
-  // instance, as a <script setup> without defineExpose does).
-  glue.push("defineExpose(__gosfc.exposed);");
+  // A function of the block is a function of the glue, which Vue's compiler
+  // sees is one: the template calls it without asking whether it is a ref.
+  // A variable, which may change, is a ref.
   const bindings = (synth.bindings ?? []).filter((b) => !vb.used || vb.used.includes(b.name));
-  glue.push(...bindings.map((b) => `const ${b.name} = __gosfc.binding(${JSON.stringify(b.name)});`));
+  glue.push(
+    ...bindings.map((b, i) => {
+      const name = JSON.stringify(b.name);
+      if (b.kind === "func" && !b.assigned) return `const ${b.name} = (...args) => __gosfc.call(${i}, ${name}, args);`;
+      if (b.kind === "const" || (b.kind === "import" && !b.assigned)) return `const ${b.name} = __gosfc.constant(${name});`;
+      return `const ${b.name} = __gosfc.binding(${name});`;
+    }),
+  );
   // Keep the line count so positions after the block do not move.
   const lines = block.content.split("\n").length;
   while (glue.length < lines) glue.push("");
@@ -438,7 +446,7 @@ export function templateNames(descriptor, filename) {
  * globals Vue allows (Math, Date, ...) are not read from the context.
  * @param {import("@vue/compiler-sfc").SFCDescriptor} descriptor
  * @param {string} filename
- * @returns {{ names: string[], reads: { name: string, offset: number }[] } | null}
+ * @returns {{ names: string[], reads: { name: string, offset: number }[], traits: number } | null}
  */
 export function templateScope(descriptor, filename) {
   const t = descriptor.template;
@@ -485,7 +493,55 @@ export function templateScope(descriptor, filename) {
   return {
     names: [...names].sort(),
     reads: [...reads].sort((a, b) => a[0] - b[0]).map(([offset, name]) => ({ name, offset })),
+    traits: templateTraits(r.ast),
   };
+}
+
+// What the bridge needs to know of a template (useGo in runtime/bridge.js),
+// so that the components without it, which are most of a screen, do less:
+// whether it may call a Go function while Vue patches the page, and whether
+// it gives a component or a directive values.
+const CALLS_IN_PATCH = 1;
+const PASSES_ON = 2;
+
+// The directives Vue compiles into the render function.
+const BUILT_IN = new Set(["bind", "cloak", "else", "else-if", "for", "html", "if", "is", "memo", "model", "on", "once", "pre", "show", "slot", "text"]);
+
+/** @param {any} ast the root of a compiled template */
+function templateTraits(ast) {
+  let traits = 0;
+  const seen = new Set();
+  const visit = (n) => {
+    if (!n || typeof n !== "object" || seen.has(n)) return;
+    seen.add(n);
+    if (n.type === 1) {
+      const component = n.tagType === 1;
+      for (const p of n.props) {
+        if (p.type !== 7) continue;
+        if (!BUILT_IN.has(p.name)) traits |= CALLS_IN_PATCH | PASSES_ON; // a directive's hooks
+        // What a component calls while it is patched: a listener (a
+        // transition's hook), a function given as a prop.
+        if (component && p.name !== "slot") {
+          traits |= PASSES_ON;
+          if (p.name !== "bind" || !p.exp || passesName(p.exp)) traits |= CALLS_IN_PATCH;
+        }
+        if (p.name === "slot") traits |= PASSES_ON;
+        // A function ref, and what an object or a computed name may hold;
+        // the hooks of a vnode (@vue:mounted).
+        if ((p.name === "bind" || p.name === "on") && (!p.arg || !p.arg.isStatic || p.arg.content === "ref" || /^(?:vue:|vnode)/i.test(p.arg.content))) traits |= CALLS_IN_PATCH | PASSES_ON;
+      }
+      if (n.tagType === 2) traits |= PASSES_ON; // <slot>, whose props go to the parent's content
+    }
+    for (const k of ["children", "branches"]) if (Array.isArray(n[k])) n[k].forEach(visit);
+  };
+  visit(ast);
+  return traits;
+}
+
+/** Whether a compiled expression passes a name of the component on without calling it. */
+function passesName(exp) {
+  const text = (e) => (typeof e === "string" ? e : typeof e === "symbol" ? " " : typeof e.content === "string" ? e.content : (e.children ?? []).map(text).join(""));
+  return /_ctx\.[\p{L}_$][\p{L}\p{N}_$]*(?!\s*\()(?![\p{L}\p{N}_$])/u.test(text(exp));
 }
 
 // _ctx.x, or the handler @click="x" of an element: _ctx.x && _ctx.x(...args).
@@ -855,18 +911,13 @@ function defaultsArg(synth) {
   return synth.propDefaults && Object.keys(synth.propDefaults).length ? `, ${JSON.stringify(synth.propDefaults)}` : "";
 }
 
-// propNames are the names Vue declares the Props fields as props by: the key
-// of the props object (the js tag, the json tag name or the field name) with
-// its leading capitals lowered and camelized as Vue normalizes a declared
-// name ("display-name" is displayName), as readProps (runtime/convert.js)
-// reads them. Vue matches the kebab-case attributes to them too.
-function propNames(synth) {
-  return [...new Set(propFields(synth).map(([, name]) => name))];
-}
-
 /**
- * The key of the props object and the prop name of each field of Props
- * (see propNames), without the names Vue keeps for itself.
+ * The key of the props object (the js tag, the json tag name or the field
+ * name) and the prop name of each field of Props: the key with its leading
+ * capitals lowered and camelized as Vue normalizes a declared name
+ * ("display-name" is displayName), as propOptions (runtime/bridge.js)
+ * declares them; without the names Vue keeps for itself. Vue matches the
+ * kebab-case attributes to them too.
  * @param {{ propKeys?: string[] }} synth
  * @returns {[string, string][]}
  */
