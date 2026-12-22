@@ -421,6 +421,10 @@ send := vue.Emitter()
 alias := send
 done, ok := quiet()
 next, ptr := vue.Emitter(), vue.Emitter()
+var log, second = quiet()
+
+second("second")
+second = vue.Emitter()
 
 for _, next = range []func(string, ...any){func(string, ...any) {}} {
 	next("next")

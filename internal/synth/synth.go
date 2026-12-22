@@ -831,20 +831,27 @@ func emits(goSrc string) []string {
 			}
 		}
 	}
+	setAll := func(names, to []ast.Expr) {
+		for i, name := range names {
+			if len(names) == len(to) {
+				set(name, to[i])
+			} else {
+				set(name, nil) // a result of a call
+			}
+		}
+	}
 	var calls []*ast.CallExpr
 	for n := range ast.Preorder(f) {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			for i := range n.Lhs {
-				if len(n.Lhs) == len(n.Rhs) {
-					set(n.Lhs[i], n.Rhs[i])
-				} else {
-					set(n.Lhs[i], nil)
-				}
-			}
+			setAll(n.Lhs, n.Rhs)
 		case *ast.ValueSpec:
-			for i := range min(len(n.Names), len(n.Values)) {
-				set(n.Names[i], n.Values[i])
+			if len(n.Values) > 0 {
+				names := make([]ast.Expr, len(n.Names))
+				for i, name := range n.Names {
+					names[i] = name
+				}
+				setAll(names, n.Values)
 			}
 		case *ast.RangeStmt:
 			set(n.Key, nil)
