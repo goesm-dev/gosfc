@@ -19,6 +19,7 @@
     <FunctionRef />
     <Exposer ref="exposer" />
     <button class="use-exposed" @click="UseExposed">{{ exposed }}</button>
+    <Press @click="Pressed" @focus="Focused">{{ presses }} {{ focuses }}</Press>
   </div>
 </template>
 
@@ -40,6 +41,9 @@ var FunctionRef js.Value
 
 //goesm:import "./Exposer.vue"
 var Exposer js.Value
+
+//goesm:import "./Press.vue"
+var Press js.Value
 
 ticks := clock.Ticks
 doubled := vue.NewComputed(func() int { return ticks.Get() * 2 })
@@ -63,6 +67,11 @@ func UseExposed() {
 	ex.Call("Add", 2)
 	exposed.Set(ex.Get("label").String() + ":" + strings.Repeat("+", ex.Get("count").Int()))
 }
+
+presses, focuses := 0, 0
+
+func Pressed() { presses++ }
+func Focused() { focuses++ }
 
 func Parity() string {
 	if ticks.Get()%2 == 0 {
