@@ -42,7 +42,8 @@ vue/, astro/        Go packages for the app: vue (reactivity, hooks, emits of a 
                     global and the context of endpoints and middleware)
 internal/synth/     <script setup lang="go"> (and the Go of .astro files) → synthetic Go (uses only go/scanner)
 packages/vite/      @gosfc/vite: the Vite plugin. src/compile.js is the core of the SFC and .astro transforms,
-                    src/program.js keeps the Go of the app as one goesm program per environment,
+                    src/program.js keeps the Go of the app as one goesm program per environment, and divides the
+                    browser's between the components for a build,
                     src/goesm.js is the only boundary with goesm, runtime/bridge.js handles template bindings,
                     runtime/astro.js the bindings of a Go frontmatter, runtime/convert.js the binding values and props of both,
                     src/language.js (vue-language-plugin.cjs) the TypeScript view of Go components for vue-tsc (§13),
@@ -76,6 +77,7 @@ There is no separate `core` package. `packages/vite/src/compile.js` plays the ro
 6. From here on, `@vitejs/plugin-vue` compiles the template / style as for an ordinary Vue SFC. The plugin resolves `go:` imports to goesm's output (virtual modules with ids `gosfc:goesm/<import path>.ts`, and `gosfc:goesm/@goesm/runtime/*.ts` for the runtime), and leaves TypeScript to Vite's own transform. The code goesm emits for a package depends on the whole program (which methods are called through interfaces, whether a function value may block), so separate programs per component would each emit, and run, their own copy of a package the components share, with its own copy of the package's variables. One program lowers each package once: a package-level `vue.Ref` is one Ref for every component, as in a Go binary. (When the Vite root holds several Go modules, the programs after the first add their number to the ids.)
 7. When a module other than `.vue` (`.js`, `.ts`, `.astro`) imports `go:<import path>`, the package becomes an entry of the program of the Go module the importing file belongs to. The `.go` files become watched files of that module, and editing them reloads the module.
 8. The program starts from what a scan of the Vite root finds (Go blocks of `.vue` and `.astro` files and `go:` imports of JavaScript modules; hidden directories, `node_modules`, the build output and directories marked with `CACHEDIR.TAG`, such as Cargo's `target`, are skipped), so that the first compilation is already the whole app and no module is served from an incomplete program. A block whose Go does not compile is left out of the program and reports its error for its own file; an error in a `.go` file is the error of every block.
+9. A build for the browser (not a watched one) serves the modules divided between the entries of the program (`emit-ts -parts`, §5): what the same components use of a package is a module of its own, `gosfc:goesm/<import path>.ts`, `<import path>$1.ts` and so on. A bundler puts a module in one chunk, so a page would load all that the other pages use of the packages they share. Every part except the one with the package's initialization is served without side effects, so the bundler leaves out those that nothing uses. The division is that of the first compilation: when Vite reaches a component that the scan does not find (outside the root, or in `node_modules`), it has already read some of the modules. So the parts stay as they are, the packages that join are served whole, and these import a divided package from `<import path>$all.ts`, which exports what all its parts do.
 
 ## 4. Synthetic Go
 
@@ -120,11 +122,13 @@ return func(gosfcBinding string) any {
 The boundary is a single file, `packages/vite/src/goesm.js`. gosfc calls goesm's CLI at the version pinned by the tool directive in the app's go.mod (it gets the built binary with `go tool -n goesm`).
 
 ```
-goesm emit-ts -overlay <overlay.json> -o <dir> ./<rel>/_gosfc/<name>_vue ... <go: import path> ...
+goesm emit-ts -overlay <overlay.json> -o <dir> [-parts <parts dir>] ./<rel>/_gosfc/<name>_vue ... <go: import path> ...
   Input:   overlay.json uses the go command's standard -overlay format {"Replace": {"/abs/.../setup.go": "<temporary file>", ...}}
            every package named is an entry of one program (goesm v0.0.1-beta.5 or newer)
   Output:  <dir>/<import path>.ts (+ .ts.map)      one module per Go package; maps point at .vue / .go
            <dir>/@goesm/runtime/*.ts               the goesm runtime (imports between modules and into the runtime use relative `.ts` paths)
+           <parts dir>/<import path>.ts, $1.ts ... the same modules divided between the entries that use them, for a
+                                                   build for the browser (goesm after v0.0.1-beta.9)
   Failure: exit 1, with "<file>:<line>:<col>: <message> [<layer>]" on stderr (layer is go/parser, go/types, go list, or goesm lowering)
 ```
 

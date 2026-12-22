@@ -141,8 +141,8 @@ export class GoProgram {
       // The divided modules of a package only Go imports have Go's own
       // functions, not those JavaScript can call.
       throw new Error(
-        `gosfc: ${importer} imports go:${importPath}, but the build began without that import: gosfc looks for them in the files below Vite's root. ` +
-          `Import go:${importPath} in one of those too.`,
+        `gosfc: ${importer} imports go:${importPath}, which gosfc finds too late: the Go of the app is already compiled, with the go: imports of the files below Vite's root. ` +
+          `Import go:${importPath} in one of these too.`,
       );
     }
     return { modules: o.modules, runtime: o.runtime, goFiles: this.goFilesOf(importPath) };

@@ -1,7 +1,7 @@
 // The Go packages that the pages of an app share, in a production build:
-// each page loads what it uses of them (goesm emit-ts -parts), and a
-// component outside Vite's root, which gosfc finds while the app is built,
-// shares their state.
+// each page loads what it uses of them (goesm emit-ts -parts), and what
+// gosfc finds only while the app is built, such as a component outside
+// Vite's root, shares their state.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -12,9 +12,14 @@ import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import gosfc from "@gosfc/vite";
 import { build, preview } from "vite";
+import { scanGoModule } from "../packages/vite/src/compile.js";
+import { findGoModule } from "../packages/vite/src/gomod.js";
+import { GoProgram } from "../packages/vite/src/program.js";
 
 const root = fileURLToPath(new URL("./fixtures/app/src/divide/site/", import.meta.url));
 const chromium = process.env.CHROMIUM ?? "/opt/pw-browsers/chromium";
+const divides = /^\s+-parts\b/m.test(spawnSync("go", ["tool", "goesm", "emit-ts", "-h"], { cwd: root, encoding: "utf8" }).stderr);
+const skip = !divides && "the pinned goesm does not divide modules (emit-ts -parts)";
 
 test("a build divides Go packages between the pages that use them", async (t) => {
   const outDir = mkdtempSync(path.join(tmpdir(), "gosfc-divide-"));
@@ -30,9 +35,7 @@ test("a build divides Go packages between the pages that use them", async (t) =>
   };
   assert.match(loaded("one"), /is what page one says/);
   assert.match(loaded("two"), /is what page two says/);
-  await t.test("no page loads what only the other one uses", (t) => {
-    const help = spawnSync("go", ["tool", "goesm", "emit-ts", "-h"], { cwd: root, encoding: "utf8" }).stderr;
-    if (!/^\s+-parts\b/m.test(help)) return t.skip("the pinned goesm does not divide modules (emit-ts -parts)");
+  await t.test("no page loads what only the other one uses", { skip }, () => {
     assert.doesNotMatch(loaded("one"), /is what page two says/);
     assert.doesNotMatch(loaded("two"), /is what page one says/);
   });
@@ -55,4 +58,30 @@ test("a build divides Go packages between the pages that use them", async (t) =>
     assert.equal(await text("two.html", ".text"), "1 two is what page two says");
     assert.deepEqual(errors, []);
   });
+});
+
+test("what joins a divided program later leaves its modules as they are", { skip }, async () => {
+  const mod = findGoModule(root);
+  const words = "example.com/fixture/src/divide/words";
+  const program = new GoProgram(mod, () => scanGoModule(root, mod, [], { client: true }), true);
+  await program.ready;
+  const one = [...program.blocks.values()].find((b) => path.basename(b.filename) === "One.vue");
+  await program.lowerBlock(one);
+  const parts = program.serve();
+  const ofWords = parts.map((m) => m.importPath).filter((p) => p.split("$")[0] === words);
+  assert.ok(ofWords.length > 1, ofWords.join());
+  assert.deepEqual(program.serve(), []);
+
+  // Another plugin changed the block since the scan read it: its module is
+  // whole, and finds in each package what the first compilation has of it.
+  await program.lowerBlock({ ...one, go: one.go.replace("words.ForOne()", "words.ForTwo()") });
+  const [block, ...all] = program.serve();
+  assert.equal(block.importPath, one.importPath);
+  assert.match(block.code, /^import \* as \w+ from "[./]+\/words\$all\.ts";$/m);
+  assert.ok(all.every((m) => m.pure && m.importPath.endsWith("$all")));
+  const exported = all.find((m) => m.importPath === words + "$all").code;
+  assert.equal(exported, ofWords.map((p) => `export * from "./${path.posix.basename(p)}.ts";\n`).join(""));
+
+  // JavaScript imports a package that only Go did.
+  await assert.rejects(program.lowerImport(words, "/late.js"), /^Error: gosfc: \/late\.js imports go:example\.com\/fixture\/src\/divide\/words, /);
 });
