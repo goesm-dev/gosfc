@@ -77,8 +77,10 @@ const SetupFunc = "GosfcSetup"
 const PropsFunc = "GosfcProps"
 
 // SetPropsBinding is the name under which the lookup function returns the
-// function that replaces the props of the instance. It is not a Go
-// identifier, so it cannot collide with a binding.
+// function that changes the props of the instance: called with a Props value
+// and the key of a field (see Output.PropKeys), it sets that field and reports
+// whether it knows it; with the key "" it replaces the props as a whole. It is
+// not a Go identifier, so it cannot collide with a binding.
 const SetPropsBinding = "gosfc:props"
 
 // PropsType is the name of the type that declares a component's props.
@@ -146,9 +148,12 @@ type JSImport struct {
 // Binding is a top-level name of the block exposed to the template.
 type Binding struct {
 	Name   string `json:"name"`
-	Kind   string `json:"kind"` // "var", "const" or "func"
+	Kind   string `json:"kind"` // "var", "const", "func" or "import" (a //goesm:import variable)
 	Line   int    `json:"line"` // where the name is declared
 	Column int    `json:"column"`
+	// Assigned is true when the block may give a "func" or an "import"
+	// another value after its declaration.
+	Assigned bool `json:"assigned,omitempty"`
 }
 
 // Diagnostic is a gosfc-level error at a .vue position. Go syntax and type
@@ -327,6 +332,7 @@ func Build(in Input) Output {
 	text := func(from, to int) string { return in.Source[from:to] }
 
 	importsDone := false
+	var props propsFields
 	for i, it := range items {
 		t0 := it.toks[0]
 		if d, ok := directives[i]; ok {
@@ -352,7 +358,7 @@ func Build(in Input) Output {
 			directive(&imported, l, c)
 			imported.WriteString(text(d.off, it.end()))
 			imported.WriteByte('\n')
-			kind := "var"
+			kind := "import"
 			if t0.tok == token.FUNC {
 				kind = "func"
 			}
@@ -435,7 +441,8 @@ func Build(in Input) Output {
 				// Props is the setup function's parameter type, so it is
 				// declared at package level.
 				out.Props = true
-				out.PropKeys, out.PropDefaults, out.PropOptional = propFields(it.toks[3:])
+				props = propFields(it.toks[3:])
+				out.PropKeys, out.PropDefaults, out.PropOptional = props.keys, props.defaults, props.optional
 				// The template reads the props as props.Field.
 				bind(tok{off: it.toks[1].off, lit: "props"}, "var")
 				importsDone = true
@@ -522,13 +529,44 @@ func Build(in Input) Output {
 		fmt.Fprintf(&b, "case %s:\nreturn %s\n", strconv.Quote(bd.Name), bd.Name)
 	}
 	if out.Props {
-		// The bridge passes the props again whenever they change.
-		fmt.Fprintf(&b, "case %s:\nreturn func(p %s) { props = p }\n", strconv.Quote(SetPropsBinding), PropsType)
+		// The bridge passes the props that change, one at a time, so that
+		// the others are not converted again.
+		fmt.Fprintf(&b, "case %s:\nreturn func(p %s, key string) bool {\nswitch key {\n", strconv.Quote(SetPropsBinding), PropsType)
+		b.WriteString("case \"\":\nprops = p\n")
+		done := map[string]bool{}
+		for _, key := range props.keys {
+			if done[key] {
+				continue
+			}
+			done[key] = true
+			fmt.Fprintf(&b, "case %s:\n", strconv.Quote(key))
+			for i, k := range props.keys {
+				if k == key {
+					fmt.Fprintf(&b, "props.%s = p.%[1]s\n", props.names[i])
+				}
+			}
+		}
+		b.WriteString("default:\nreturn false\n}\nreturn true\n}\n")
 	}
 	b.WriteString("}\nreturn nil\n}\n}\n")
 	out.Go = b.String()
+	// The errors of a file that does not parse are for goesm to report.
+	f, _ := parser.ParseFile(fset, "", out.Go, parser.SkipObjectResolution)
+	if f == nil {
+		return out
+	}
+	set := assignments(f)
+	for i, bd := range out.Bindings {
+		switch bd.Kind {
+		case "func":
+			// The file itself declares func Name() {} as Name=func() {}.
+			out.Bindings[i].Assigned = set[bd.Name] > 1
+		case "import":
+			out.Bindings[i].Assigned = set[bd.Name] > 0
+		}
+	}
 	if vuePackageName(items) != "" {
-		out.Emits = emits(out.Go)
+		out.Emits = emits(fset, f)
 	}
 	return out
 }
@@ -784,10 +822,46 @@ func blankLine(src string) bool {
 	return strings.Count(src[prev:], "\n") > 1
 }
 
+// assignments counts, by name, the assignments to a variable in the file, and
+// the places that take its address, through which it may be assigned to. Names
+// are not resolved, so a local variable counts for one of the block of the
+// same name.
+func assignments(f *ast.File) map[string]int {
+	out := map[string]int{}
+	add := func(xs ...ast.Expr) {
+		for _, x := range xs {
+			if x == nil {
+				continue // for range xs
+			}
+			if id, ok := ast.Unparen(x).(*ast.Ident); ok {
+				out[id.Name]++
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if n.Tok != token.DEFINE {
+				add(n.Lhs...)
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				add(n.Key, n.Value)
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				add(n.X)
+			}
+		}
+		return true
+	})
+	return out
+}
+
 // emits returns the events the block emits: the first arguments that are
 // constant strings in the calls of what vue.Emitter() returns, or of a
 // variable set to it (emit := vue.Emitter(), then emit("picked", ...)),
-// wherever in the block they are. goSrc is the synthetic file. An emitter is
+// wherever in the block they are. f is the synthetic file. An emitter is
 // not followed through parameters and results, nor is a variable that is also
 // set to something else: Vue warns in development of an event that is missing
 // here, but not of one that is wrong. The result is nil when the block does
@@ -796,12 +870,7 @@ func blankLine(src string) bool {
 // Which emit and which constant a name means follows from Go's scopes, so
 // go/types resolves the file, without its imports: what their packages
 // declare has no type, and the errors are for goesm to report.
-func emits(goSrc string) []string {
-	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, "", goSrc, parser.SkipObjectResolution)
-	if f == nil {
-		return nil
-	}
+func emits(fset *token.FileSet, f *ast.File) []string {
 	vue := types.NewPackage(VuePackage, "vue")
 	emitter := types.NewFunc(token.NoPos, vue, "Emitter", types.NewSignatureType(nil, nil, nil, nil, nil, false))
 	vue.Scope().Insert(emitter)
@@ -990,13 +1059,18 @@ func importName(toks []tok, path string) string {
 	return ""
 }
 
+// propsFields are the exported fields of the Props struct.
+type propsFields struct {
+	keys     []string          // as goesm's JS calling ABI names them: the js tag, or else as encoding/json does (the json tag name, or the field name)
+	names    []string          // their Go names, by the same index
+	defaults map[string]string // their `default:"..."` tags, by key
+	optional []string          // the keys of those the parent may leave out by their declaration (a default tag, omitempty or a pointer type)
+}
+
 // propFields reads the fields of a struct type, given the tokens after
-// `struct`: the keys of its exported fields as goesm's JS calling ABI names
-// them (the js tag, or else as encoding/json does: the json tag name, or the
-// field name), their `default:"..."` tags by key, and the keys of the fields
-// the parent may leave out by their declaration (a default tag, omitempty or
-// a pointer type).
-func propFields(toks []tok) (keys []string, defaults map[string]string, optional []string) {
+// `struct`, without the embedded ones.
+func propFields(toks []tok) propsFields {
+	var out propsFields
 	depth := 0
 	var field []tok
 	flush := func() {
@@ -1029,15 +1103,16 @@ func propFields(toks []tok) (keys []string, defaults map[string]string, optional
 			if j != "" {
 				key = j
 			}
-			keys = append(keys, key)
+			out.keys = append(out.keys, key)
+			out.names = append(out.names, n.lit)
 			if opt {
-				optional = append(optional, key)
+				out.optional = append(out.optional, key)
 			}
 			if hasDef {
-				if defaults == nil {
-					defaults = map[string]string{}
+				if out.defaults == nil {
+					out.defaults = map[string]string{}
 				}
-				defaults[key] = def
+				out.defaults[key] = def
 			}
 		}
 	}
@@ -1052,7 +1127,7 @@ func propFields(toks []tok) (keys []string, defaults map[string]string, optional
 			depth--
 			if depth == 0 {
 				flush()
-				return keys, defaults, optional
+				return out
 			}
 		case token.SEMICOLON:
 			if depth == 1 {
@@ -1064,5 +1139,5 @@ func propFields(toks []tok) (keys []string, defaults map[string]string, optional
 			field = append(field, t)
 		}
 	}
-	return keys, defaults, optional
+	return out
 }

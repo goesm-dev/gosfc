@@ -227,9 +227,11 @@ upper := strings.ToUpper(props.Route)
 	if got := names(out.Bindings); !reflect.DeepEqual(got, []string{"props", "upper"}) {
 		t.Errorf("bindings %v", got)
 	}
-	// The bridge passes changed props through the setter.
-	if want := `case "gosfc:props":`; !strings.Contains(out.Go, want) {
-		t.Errorf("missing %q in\n%s", want, out.Go)
+	// The bridge passes the props that change through the setter, by key.
+	for _, want := range []string{"case \"gosfc:props\":\nreturn func(p Props, key string) bool {", "case \"\":\nprops = p\n", "case \"n\":\nprops.Count = p.Count\n", "default:\nreturn false\n"} {
+		if !strings.Contains(out.Go, want) {
+			t.Errorf("missing %q in\n%s", want, out.Go)
+		}
 	}
 	// default tags, keyed like the props object.
 	if want := map[string]string{"Size": "20", "Gap": "20", "Label": "none"}; !reflect.DeepEqual(out.PropDefaults, want) {
@@ -253,6 +255,69 @@ upper := strings.ToUpper(props.Route)
 }
 
 // The exposed names are the string literals passed to vue.Expose.
+// TestPropsOfOneKey checks that fields sharing a key, of which goesm's ABI
+// sets each, share a case of the setter.
+func TestPropsOfOneKey(t *testing.T) {
+	out := build(t, "type Props struct {\n\tA string `json:\"x\"`\n\tB string `json:\"x\"`\n}\n\n_ = props\n")
+	if errs := check(t, out); len(errs) > 0 {
+		t.Fatalf("%v\n%s", errs, out.Go)
+	}
+	if want := "case \"x\":\nprops.A = p.A\nprops.B = p.B\n"; !strings.Contains(out.Go, want) {
+		t.Errorf("missing %q in\n%s", want, out.Go)
+	}
+}
+
+// TestAssigned checks which functions and imported variables are reported as
+// ones the block may give another value.
+func TestAssigned(t *testing.T) {
+	out := build(t, `import "syscall/js"
+
+//goesm:import "./A.vue"
+var A js.Value
+
+//goesm:import "./B.vue"
+var B js.Value
+
+n := 0
+func Plain() int { return n }
+func Set() { n = Plain() }
+func Listed() int { return 1 }
+func Middle() int { return 2 }
+func Pointer() int { return 3 }
+func Wrapped() int { return 4 }
+func WrappedPointer() int { return 5 }
+func Indexed() int { return 6 }
+func Ranged() int { return 7 }
+func Compared() bool { return Compared == nil }
+func Passed() { use(Passed, n) }
+func Swap() {
+	Listed, n = Plain, 1
+	n, Middle, n = 1, Plain, 2
+	if n == 0 {
+		B = A
+	}
+	p := &Pointer
+	p = &(WrappedPointer)
+	((Wrapped)) = Plain
+	xs := []int{0}
+	Indexed, xs[0] = Plain, 1
+	for _, Ranged = range []func() int{Plain} {
+	}
+	_ = p
+}
+func use(f func(), n int) {}
+`)
+	var got []string
+	for _, b := range out.Bindings {
+		if b.Assigned {
+			got = append(got, b.Name)
+		}
+	}
+	if want := []string{"B", "Listed", "Middle", "Pointer", "Wrapped", "WrappedPointer", "Indexed", "Ranged"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("assigned = %v, want %v", got, want)
+	}
+}
+
 func TestExposes(t *testing.T) {
 	out := build(t, `
 import v "github.com/goesm-dev/gosfc/vue"
@@ -570,7 +635,7 @@ z := 1
 	for _, b := range out.Bindings {
 		names = append(names, b.Name+":"+b.Kind)
 	}
-	if got := strings.Join(names, " "); got != "Badge:var formatPrice:func label:var" {
+	if got := strings.Join(names, " "); got != "Badge:import formatPrice:func label:var" {
 		t.Errorf("bindings = %s", got)
 	}
 }
