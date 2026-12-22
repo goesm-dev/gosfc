@@ -28,11 +28,11 @@
 // and is an error if they would have to be others for it (tooLate).
 
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { GosfcError, withFrame } from "./errors.js";
-import { emitTS } from "./goesm.js";
-import { goTool, readOnlyGoDirs } from "./gomod.js";
+import { emitTS, goSources, isPartOf } from "./goesm.js";
+import { goStamp, goTool } from "./gomod.js";
 
 /**
  * A Go block made a Go package by gosfc synth (synthBlock in compile.js).
@@ -80,8 +80,8 @@ export class GoProgram {
     this.outcome = null;
     /** How often a .go file changed (invalidate). */
     this.edits = 0;
-    /** @type {Map<string, string[]>} import path -> goFilesOf */
-    this.closures = new Map();
+    /** The user's packages of the last compilation (goSources). @type {Awaited<ReturnType<typeof goSources>>} */
+    this.sources = new Map();
     this.queue = Promise.resolve();
     this.ready = Promise.resolve(scan?.()).then((found) => {
       for (const b of found?.blocks ?? []) if (!this.blocks.has(b.importPath)) this.blocks.set(b.importPath, b);
@@ -90,9 +90,19 @@ export class GoProgram {
     this.ready.catch(() => {}); // thrown by what waits for it
   }
 
-  /** The .go files of the last compilation, to watch. */
+  /** The files of the user's packages the last compilation read, and go.mod and go.sum. */
   get goFiles() {
     return this.outcome?.goFiles ?? [];
+  }
+
+  /**
+   * The files of goFiles that are changed, or in a package of which one of
+   * changed is or was part.
+   * @param {string[]} changed files that were edited, or are new or gone
+   */
+  filesWith(changed) {
+    const packages = [...this.sources.values()].filter((s) => changed.some((f) => isPartOf(f, s)));
+    return [...this.goFiles.filter((f) => changed.includes(f)), ...packages.flatMap((s) => s.files)];
   }
 
   /**
@@ -113,7 +123,7 @@ export class GoProgram {
     this.blocks.set(block.importPath, block);
     const o = await this.compile();
     const own = o.failed.get(block.importPath) ?? o.error;
-    if (own) throw blockError(block, own);
+    if (own) throw Object.assign(blockError(block, own), { goFiles: this.goFilesOf(block.importPath) });
     const late = this.tooLate(block.importPath);
     if (late) throw blockError(block, [{ message: `gosfc finds this Go too late: ${late}` }]);
     return { modules: o.modules, runtime: o.runtime, goFiles: this.goFilesOf(block.importPath) };
@@ -135,7 +145,7 @@ export class GoProgram {
         const at = d.file ? `${d.file}${d.line ? `:${d.line}:${d.column ?? 1}` : ""}: ` : "";
         return at + d.message + (d.layer ? ` [${d.layer}]` : "");
       });
-      throw new Error(`gosfc: compiling go:${importPath} (imported by ${importer}) failed:\n${lines.join("\n")}`);
+      throw Object.assign(new Error(`gosfc: compiling go:${importPath} (imported by ${importer}) failed:\n${lines.join("\n")}`), { goFiles: this.goFilesOf(importPath) });
     }
     const late = this.tooLate(importPath, true);
     if (late) throw new Error(`gosfc: ${importer} imports go:${importPath}, which gosfc finds too late: ${late}`);
@@ -269,43 +279,67 @@ export class GoProgram {
   }
 
   /**
-   * What the program is compiled from: its blocks, its imports and the .go files it read.
-   * @param {string[]} goFiles
+   * What the program is compiled from: its blocks, its imports and the files
+   * it read.
+   * @param {string} stamp of the files (goStamp)
    * @param {Map<string, GoBlock>} [blocks]
    * @param {string[]} [imports]
    */
-  key(goFiles, blocks = this.blocks, imports = this.imports) {
+  key(stamp, blocks = this.blocks, imports = this.imports) {
     const h = createHash("sha256");
     for (const b of [...blocks.values()].sort((a, b) => (a.importPath < b.importPath ? -1 : 1))) h.update(b.importPath + "\0" + b.go + "\0");
     for (const i of [...imports].sort()) h.update(i + "\0");
-    h.update(goFiles.map((f) => (existsSync(f) ? statSync(f).mtimeMs : 0)).join(","));
+    h.update(stamp);
     return h.digest("hex");
   }
 
   /** @returns {Promise<Outcome>} */
   async compileNow() {
-    if (this.outcome?.key && this.outcome.key === this.key(this.outcome.goFiles)) return this.outcome;
+    if (this.outcome?.key && this.outcome.key === this.key(goStamp(this.outcome.goFiles))) return this.outcome;
     const goesm = await goTool(this.mod.dir, "goesm");
     // What this compilation starts with: what joins or changes while it runs
     // is for the next one, which has another key.
     const blocks = new Map(this.blocks);
     const imports = this.imports;
     const edits = this.edits;
-    /** @param {Omit<Outcome, "key">} o */
-    const done = (o) => {
-      this.outcome = { ...o, key: this.edits === edits ? this.key(o.goFiles, blocks, imports) : null };
-      this.closures = new Map();
+    /** @param {Map<string, GoBlock>} blocks */
+    const input = (blocks) => {
+      const bs = [...blocks.values()];
+      return {
+        moduleDir: this.mod.dir,
+        overlay: Object.fromEntries(bs.map((b) => [path.join(b.synthDir, "setup.go"), b.go])),
+        patterns: [...bs.map((b) => b.pattern), ...imports],
+      };
+    };
+    // The files the program is compiled from, with those of the blocks that
+    // fail: what such a block lacks may be added to one of them.
+    const listed = (blocks.size || imports.length ? goSources(input(blocks)) : Promise.resolve(new Map())).then((sources) => {
+      const goFiles = [...["go.mod", "go.sum"].map((f) => path.join(this.mod.dir, f)), ...new Set([...sources.values()].flatMap((p) => p.files))];
+      return { sources, goFiles, stamp: goStamp(goFiles) };
+    });
+    listed.catch(() => {}); // thrown by done
+    /** @param {Omit<Outcome, "key" | "goFiles">} o */
+    const done = async (o) => {
+      const { sources, goFiles, stamp } = await listed.catch((e) => {
+        // What go list cannot load, such as a go.mod with errors, goesm reports.
+        if (o.error) return { sources: this.sources, goFiles: this.goFiles, stamp: "" };
+        throw e;
+      });
+      this.sources = sources;
+      // Not kept, so that the next lowering compiles again: an error of the
+      // whole program, what an edit overtook, and a program lacking a package,
+      // whose directory is not known.
+      const lacks = [...sources].some(([p, s]) => !s.files.length && !blocks.has(p));
+      const keep = !o.error && !lacks && this.edits === edits;
+      this.outcome = { ...o, goFiles, key: keep ? this.key(stamp, blocks, imports) : null };
       return this.outcome;
     };
     const active = new Map(blocks);
     /** @type {Map<string, GoDiagnostic[]>} */
     const failed = new Map();
     for (;;) {
-      const patterns = [...[...active.values()].map((b) => b.pattern), ...imports];
-      if (!patterns.length) return done({ modules: [], runtime: [], goFiles: [], failed, error: null });
-      const overlay = {};
-      for (const b of active.values()) overlay[path.join(b.synthDir, "setup.go")] = b.go;
-      const res = await emitTS({ goesm, moduleDir: this.mod.dir, overlay, patterns, parts: this.divide });
+      if (!active.size && !imports.length) return done({ modules: [], runtime: [], failed, error: null });
+      const res = await emitTS({ goesm, ...input(active), parts: this.divide });
       if (!res.ok && res.diagnostics.some((d) => /expected exactly one package/.test(d.message))) {
         // goesm before v0.0.1-beta.5 lowers one package at a time.
         res.diagnostics = [{ message: "gosfc needs goesm v0.0.1-beta.5 or newer, which builds several packages as one program: go get -tool github.com/goesm-dev/goesm/cmd/goesm@latest" }];
@@ -313,8 +347,7 @@ export class GoProgram {
       if (res.ok) {
         if (res.parts) this.divided = { parts: res.parts, whole: new Map(res.modules.map((m) => [m.importPath, m.code])), blocks: new Map([...active].map(([p, b]) => [p, b.go])), imports, served: false };
         this.divide = false;
-        const goFiles = await watchedGoFiles(res.modules, this.mod.dir);
-        return done({ modules: res.modules, runtime: res.runtime, goFiles, failed, error: null });
+        return done({ modules: res.modules, runtime: res.runtime, failed, error: null });
       }
       // The errors of blocks leave those blocks out; any other error is the
       // whole program's.
@@ -329,11 +362,7 @@ export class GoProgram {
         if (!byBlock.has(b.importPath)) byBlock.set(b.importPath, []);
         byBlock.get(b.importPath).push(d);
       }
-      if (general || !byBlock.size) {
-        // Not kept: the next lowering compiles again.
-        this.outcome = { key: null, modules: [], runtime: [], goFiles: this.goFiles, failed, error: res.diagnostics };
-        return this.outcome;
-      }
+      if (general || !byBlock.size) return done({ modules: [], runtime: [], failed, error: res.diagnostics });
       for (const [p, ds] of byBlock) {
         failed.set(p, ds);
         active.delete(p);
@@ -342,35 +371,21 @@ export class GoProgram {
   }
 
   /**
-   * The watched .go files the package importPath is lowered from, with those
-   * of the packages it imports: a change to one of them changes what the
+   * The files the user's package importPath is compiled from, with those of
+   * the packages it imports: a change to one of them changes what the
    * package does.
    * @param {string} importPath
    * @returns {string[]}
    */
   goFilesOf(importPath) {
-    const o = this.outcome;
-    if (!o) return [];
-    const watched = new Set(o.goFiles);
-    const byPath = new Map(o.modules.map((m) => [m.importPath, m]));
     const files = new Set();
-    const seen = new Set();
-    const visit = (p) => {
-      if (seen.has(p)) return;
-      seen.add(p);
-      const m = byPath.get(p);
-      if (!m) return;
-      if (this.closures.has(p)) {
-        for (const f of this.closures.get(p)) files.add(f);
-        return;
-      }
-      for (const s of m.map.sources ?? []) if (watched.has(s)) files.add(s);
-      for (const [, spec] of m.code.matchAll(/\b(?:from|import)\s*\(?\s*"(\.\.?\/[^"]+)\.ts"/g)) visit(path.posix.join(path.posix.dirname(p), spec));
-    };
-    visit(importPath);
-    const out = [...files];
-    this.closures.set(importPath, out);
-    return out;
+    const seen = new Set([importPath]);
+    for (const p of seen) {
+      const src = this.sources.get(p);
+      for (const f of src?.files ?? []) files.add(f);
+      for (const i of src?.imports ?? []) seen.add(i);
+    }
+    return [...files];
   }
 }
 
@@ -397,22 +412,4 @@ function blockError(block, diags) {
     }),
     block.root,
   );
-}
-
-/**
- * The Go source files the lowered modules came from, to watch: files of the
- * user's packages, not of GOROOT or the module cache, nor goesm's own
- * replacements of standard packages (named goesm/natives/...).
- * @param {GoModuleOutput[]} modules
- * @param {string} moduleDir
- */
-async function watchedGoFiles(modules, moduleDir) {
-  const readOnly = await readOnlyGoDirs(moduleDir);
-  const files = new Set();
-  for (const m of modules) {
-    for (const s of m.map.sources ?? []) {
-      if (s.endsWith(".go") && path.isAbsolute(s) && !readOnly.some((d) => s.startsWith(d + path.sep))) files.add(s);
-    }
-  }
-  return [...files];
 }
