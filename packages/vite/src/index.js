@@ -45,6 +45,11 @@
 // compilation changes a module, its module is invalidated: Vite's HMR takes
 // a .go edit to the components using the package, and a page whose modules
 // a component edit changed besides the component's own package reloads.
+//
+// In a build for the browser a package has several modules (gosfc:goesm/<import
+// path>.ts, <import path>$1.ts ...), each with what the same components use of
+// it: a bundler puts a module in one chunk, and a page would load what only
+// other pages use.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -145,7 +150,7 @@ export default function gosfc(options = {}) {
   /** .vue file -> last successful compilation, keyed by its source */
   const compiled = new Map();
 
-  const setModule = (id, code, map) => modules.set(id, { code, map });
+  const setModule = (id, code, map, pure = false) => modules.set(id, { code, map, pure });
 
   /**
    * The program of the Go module of file in the environment env, which
@@ -163,7 +168,8 @@ export default function gosfc(options = {}) {
     if (!p) {
       const outDirs = [path.resolve(config.root, config.build.outDir)];
       const client = env === "client";
-      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, client ? { client, serverOnly: options.serverOnly } : {}));
+      const divide = client && config.command === "build" && !config.build.watch;
+      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, client ? { client, serverOnly: options.serverOnly } : {}), divide);
       programs.set(key, p);
       programIds.set(p, new Map());
     }
@@ -183,15 +189,16 @@ export default function gosfc(options = {}) {
     const n = [...programs.values()].indexOf(program);
     const suffix = n > 0 ? "." + n : "";
     const ids = programIds.get(program);
-    for (const m of o.modules) ids.set(m.importPath, GO_PREFIX + m.importPath + suffix + ".ts");
-    for (const m of o.modules) {
+    const mods = program.serve();
+    for (const m of mods) ids.set(m.importPath, GO_PREFIX + m.importPath + suffix + ".ts");
+    for (const m of mods) {
       const code = m.code.replace(REL_IMPORTS, (all, lead, spec) => {
         const target = path.posix.join(path.posix.dirname(m.importPath), spec).replace(/\.ts$/, "");
         return lead + JSON.stringify(ids.get(target) ?? TREE_PREFIX + target + ".ts");
       });
       const id = ids.get(m.importPath);
       if (modules.get(id)?.code !== code) changed.add(id);
-      setModule(id, code, m.map);
+      setModule(id, code, m.map, m.pure);
     }
     for (const f of o.runtime) setModule(RT_PREFIX + f.file, f.code, null);
     writeGoTypes();
@@ -489,7 +496,8 @@ export default function gosfc(options = {}) {
       if (!id.startsWith(PREFIX)) return null;
       const m = modules.get(id);
       if (!m) return null;
-      return { code: m.code, map: m.map };
+      // Unused, a pure module is left out, with what it would run.
+      return { code: m.code, map: m.map, ...(m.pure && { moduleSideEffects: false }) };
     },
 
     async transform(code, id) {

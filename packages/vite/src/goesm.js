@@ -13,6 +13,8 @@
 //     -> <dir>/<import path>.blocking.json       the functions of an entry that block, with
 //                                                 the chain of calls down to what waits (-blocking,
 //                                                 goesm after v0.0.1-beta.9)
+//     -> <parts dir>/<import path>.ts, $1.ts ... the same modules divided between the entries that
+//                                                 use them (-parts, goesm after v0.0.1-beta.9)
 //     modules import each other and the runtime with relative "./x.ts" specifiers
 //     -> exit 1 and "<file>:<line>:<col>: <message> [<layer>]" on stderr
 //
@@ -28,10 +30,10 @@ import { run } from "./gomod.js";
 /**
  * @typedef {{ file: string, line: number, column: number, what: string }} BlockingStep
  * @typedef {{ name: string, file: string, line: number, column: number, steps: BlockingStep[] }} BlockingFunc
- * @typedef {{ importPath: string, code: string, map: any, dts?: string, blocking?: BlockingFunc[] }} GoModuleOutput
+ * @typedef {{ importPath: string, code: string, map: any, dts?: string, blocking?: BlockingFunc[], pure?: boolean }} GoModuleOutput
  * @typedef {{ file: string, code: string }} RuntimeFile
  * @typedef {{ file?: string, line?: number, column?: number, message: string, layer?: string }} GoDiagnostic
- * @typedef {{ ok: true, modules: GoModuleOutput[], runtime: RuntimeFile[] }
+ * @typedef {{ ok: true, modules: GoModuleOutput[], parts?: GoModuleOutput[], runtime: RuntimeFile[] }
  *   | { ok: false, diagnostics: GoDiagnostic[] }} GoesmResult
  */
 
@@ -43,6 +45,9 @@ import { run } from "./gomod.js";
  * @param {string} opts.moduleDir directory of the main module's go.mod
  * @param {Record<string, string>} opts.overlay absolute path -> file contents
  * @param {string[]} opts.patterns Go package patterns, relative to moduleDir
+ * @param {boolean} [opts.parts] also return the modules divided between the entries: the parts of
+ *   package p are named p, p$1, p$2 ..., and together export what the module of p does; those
+ *   that run nothing when the package is initialized are pure
  * @returns {Promise<GoesmResult>}
  */
 export async function emitTS(opts) {
@@ -58,27 +63,44 @@ export async function emitTS(opts) {
     const overlayFile = path.join(tmp, "overlay.json");
     await writeFile(overlayFile, JSON.stringify({ Replace: replace }));
     const outDir = path.join(tmp, "out");
-    const emit = (flags) => run(opts.goesm, ["emit-ts", ...flags, "-overlay", overlayFile, "-o", outDir, ...opts.patterns], { cwd: opts.moduleDir });
-    let r = await emit(["-dts", "-blocking"]);
-    // goesm v0.0.1-beta.9 and older do not explain what blocks, and
-    // v0.0.1-beta.7 and older write no declaration files.
-    if (r.code !== 0 && /flag provided but not defined: -blocking/.test(r.stderr)) r = await emit(["-dts"]);
-    if (r.code !== 0 && /flag provided but not defined: -dts/.test(r.stderr)) r = await emit([]);
+    const partsDir = path.join(tmp, "parts");
+    // goesm v0.0.1-beta.9 and older do not divide modules or explain what
+    // blocks, and v0.0.1-beta.7 and older write no declaration files: a flag
+    // goesm does not know is left out.
+    let flags = [["-dts"], ["-blocking"], ...(opts.parts ? [["-parts", partsDir]] : [])];
+    let r;
+    for (;;) {
+      r = await run(opts.goesm, ["emit-ts", ...flags.flat(), "-overlay", overlayFile, "-o", outDir, ...opts.patterns], { cwd: opts.moduleDir });
+      const unknown = r.code !== 0 && /flag provided but not defined: (-\w+)/.exec(r.stderr)?.[1];
+      if (!flags.some(([f]) => f === unknown)) break;
+      flags = flags.filter(([f]) => f !== unknown);
+    }
     if (r.code !== 0) {
       return { ok: false, diagnostics: parseDiagnostics(r.stderr) };
     }
 
-    /** @type {GoModuleOutput[]} */
-    const modules = [];
-    for (const line of r.stdout.split("\n")) {
-      const tsFile = line.trim();
-      if (!tsFile.endsWith(".ts")) continue;
-      const importPath = path.relative(outDir, tsFile).split(path.sep).join("/").replace(/\.ts$/, "");
-      const code = absoluteFileImports(stripSourceMapComment(await readFile(tsFile, "utf8")), tsFile, outDir);
-      const map = absoluteSources(JSON.parse(await readFile(tsFile + ".map", "utf8")), tsFile);
-      const dts = await readFile(tsFile.replace(/\.ts$/, ".d.ts"), "utf8").catch(() => undefined);
-      const why = await readFile(tsFile.replace(/\.ts$/, ".blocking.json"), "utf8").catch(() => undefined);
-      modules.push({ importPath, code, map, dts, blocking: why === undefined ? undefined : JSON.parse(why) });
+    const files = r.stdout.split("\n").map((l) => l.trim());
+    /** The modules goesm wrote to dir. @param {string} dir @returns {Promise<GoModuleOutput[]>} */
+    const read = (dir) =>
+      Promise.all(
+        files
+          .filter((f) => f.startsWith(dir + path.sep) && f.endsWith(".ts"))
+          .map(async (tsFile) => {
+            const importPath = path.relative(dir, tsFile).split(path.sep).join("/").replace(/\.ts$/, "");
+            const code = absoluteFileImports(stripSourceMapComment(await readFile(tsFile, "utf8")), tsFile, dir);
+            const map = absoluteSources(JSON.parse(await readFile(tsFile + ".map", "utf8")), tsFile);
+            const dts = await readFile(tsFile.replace(/\.ts$/, ".d.ts"), "utf8").catch(() => undefined);
+            const why = await readFile(tsFile.replace(/\.ts$/, ".blocking.json"), "utf8").catch(() => undefined);
+            return { importPath, code, map, dts, blocking: why === undefined ? undefined : JSON.parse(why) };
+          }),
+      );
+    const modules = await read(outDir);
+    let parts;
+    if (flags.some(([f]) => f === "-parts")) {
+      parts = await read(partsDir);
+      // Modules import what is initialized before them by its path alone.
+      const initialized = new Set(parts.flatMap((m) => [...m.code.matchAll(/^import "(\.\.?\/[^"\n]+)\.ts";$/gm)].map(([, spec]) => path.posix.join(path.posix.dirname(m.importPath), spec))));
+      for (const m of parts) m.pure = m.importPath.includes("$") && !initialized.has(m.importPath);
     }
     const runtimeDir = path.join(outDir, "@goesm", "runtime");
     /** @type {RuntimeFile[]} */
@@ -86,7 +108,7 @@ export async function emitTS(opts) {
     for (const file of await readdir(runtimeDir)) {
       if (file.endsWith(".ts")) runtime.push({ file, code: await readFile(path.join(runtimeDir, file), "utf8") });
     }
-    return { ok: true, modules, runtime };
+    return { ok: true, modules, parts, runtime };
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -130,7 +152,7 @@ export function parseDiagnostics(stderr) {
  * function, a .vue component) relative to the module's place in the output
  * directory. The modules live in Vite's module graph under virtual ids, so
  * those imports become absolute paths of the files, the dynamic import()
- * of a lazy directive too.
+ * of a lazy directive and an import for its effects too.
  * @param {string} code
  * @param {string} tsFile
  * @param {string} outDir
@@ -142,7 +164,7 @@ export function absoluteFileImports(code, tsFile, outDir) {
     return target.startsWith(outDir + path.sep) ? undefined : JSON.stringify(target.split(path.sep).join("/"));
   };
   return code
-    .replace(/^(import\b[^"\n]*from )"(\.\.?\/[^"\n]*)";$/gm, (line, head, spec) => {
+    .replace(/^(import (?:[^"\n]*from )?)"(\.\.?\/[^"\n]*)";$/gm, (line, head, spec) => {
       const abs = absolute(spec);
       return abs ? `${head}${abs};` : line;
     })
