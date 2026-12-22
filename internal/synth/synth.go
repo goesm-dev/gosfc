@@ -779,8 +779,8 @@ func blankLine(src string) bool {
 // emits returns the events the block emits: the first arguments of the calls
 // of a variable assigned vue.Emitter() (emit := vue.Emitter(), then
 // emit("picked", ...)), or of vue.Emitter() itself, wherever in the block
-// they are, that are a string literal or a constant of the block set to one.
-// It reads tokens, as the rest of synth does, so it does not follow the
+// they are, that are a string literal or a constant of the block set to one
+// (whose name nothing in the block hides). It reads tokens, as the rest of synth does, so it does not follow the
 // emitter into other functions or packages. The result is nil when the block
 // does not call vue.Emitter().
 func emits(items []item) []string {
@@ -819,6 +819,9 @@ func emits(items []item) []string {
 		return nil
 	}
 	consts := stringConsts(items)
+	for n := range innerNames(items) {
+		delete(consts, n)
+	}
 	seen := map[string]bool{}
 	for _, it := range items {
 		for i, t := range it.toks {
@@ -875,6 +878,56 @@ func stringConsts(items []item) map[string]string {
 			}
 			if s, err := strconv.Unquote(t[j+1].lit); err == nil {
 				out[t[i].lit] = s
+			}
+		}
+	}
+	return out
+}
+
+// innerNames returns the names the block may declare below its top level,
+// where they hide its constants: those of parameters, results, := and the
+// var and const of a function. It reads tokens, so it returns some names
+// that declare nothing (the types of unnamed parameters) and does not say
+// where a name is hidden.
+func innerNames(items []item) map[string]bool {
+	out := map[string]bool{}
+	for _, it := range items {
+		t := it.toks
+		if len(t) > 0 && t[0].tok == token.CONST {
+			continue // the block's own constants
+		}
+		for i := range t {
+			switch t[i].tok {
+			case token.DEFINE:
+				for j := i - 1; j >= 0 && t[j].tok == token.IDENT; j -= 2 {
+					out[t[j].lit] = true
+					if j == 0 || t[j-1].tok != token.COMMA {
+						break
+					}
+				}
+			case token.VAR, token.CONST:
+				for _, n := range declNames(t[i+1:]) {
+					out[n.lit] = true
+				}
+			case token.FUNC:
+				// The receiver, the parameters and the results: the
+				// parentheses up to the body.
+				depth := 0
+				for j := i + 1; j < len(t); j++ {
+					switch t[j].tok {
+					case token.LPAREN:
+						depth++
+					case token.RPAREN:
+						depth--
+					case token.IDENT:
+						if depth > 0 && (t[j-1].tok == token.LPAREN || t[j-1].tok == token.COMMA) {
+							out[t[j].lit] = true
+						}
+					}
+					if depth == 0 && (t[j].tok == token.LBRACE || t[j].tok == token.SEMICOLON || t[j].tok == token.COMMA) {
+						break
+					}
+				}
 			}
 		}
 	}

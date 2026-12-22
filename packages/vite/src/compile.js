@@ -224,7 +224,9 @@ async function undeclaredReads(scope, synth, descriptor) {
 }
 
 /**
- * Whether the options a plain <script> exports have emits.
+ * Whether the options a plain <script> exports declare emits. Options that
+ * cannot be read (a variable, a call, a spread) do when the script has the
+ * word: their declaration stays.
  * @param {import("@vue/compiler-sfc").SFCScriptBlock | null} script
  */
 async function declaresEmits(script) {
@@ -237,8 +239,10 @@ async function declaresEmits(script) {
     return false; // the Vue tooling reports the plain <script>'s errors
   }
   const d = ast.body.find((st) => st.type === "ExportDefaultDeclaration")?.declaration;
-  const options = d?.type === "CallExpression" ? d.arguments[0] : d; // defineComponent({ ... })
-  return options?.type === "ObjectExpression" && options.properties.some((p) => p.type === "Property" && (p.key.name ?? p.key.value) === "emits");
+  if (!d) return false;
+  const options = d.type === "CallExpression" ? d.arguments[0] : d; // defineComponent({ ... })
+  if (options?.type !== "ObjectExpression") return true;
+  return options.properties.some((p) => p.type !== "Property" || p.computed || (p.key.name ?? p.key.value) === "emits");
 }
 
 /** The names a destructuring pattern (or an identifier) declares. */
