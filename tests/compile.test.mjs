@@ -1,7 +1,7 @@
 // Compiling single components with the gosfc core (no Vite): bindings,
 // coexistence rules and diagnostics at .vue and .astro positions.
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -427,6 +427,37 @@ total := slowcomputed.Total
     [[5, 1]],
   );
   assert.match(p.errors[0].message, new RegExp(String.raw`^the getter of the vue\.Computed made at src/passcomputed/passcomputed\.go:11 blocks, .*:\n {4}src/slow/slow\.go:7: return wait\(\)\n {4}src/slow/slow\.go:11: time\.Sleep\(time\.Millisecond\)` + sleep + fix));
+});
+
+test("a vue.Computed whose getter blocks is an error in a module named without a dot", async (t) => {
+  // An import path whose first element has no dot is not only the standard
+  // library's: `go mod init shop` names a module that way.
+  const dir = path.join(app, "../tmpshop");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "clock"), { recursive: true });
+  writeFileSync(path.join(dir, "go.mod"), readFileSync(path.join(app, "go.mod"), "utf8").replace(/^module .*$/m, "module shop"));
+  cpSync(path.join(app, "go.sum"), path.join(dir, "go.sum"));
+  writeFileSync(
+    path.join(dir, "clock/clock.go"),
+    `package clock
+
+import (
+	"time"
+
+	"github.com/goesm-dev/gosfc/vue"
+)
+
+var Ticks = vue.NewComputed(func() int {
+	time.Sleep(time.Millisecond)
+	return 1
+})
+`,
+  );
+  const source = `<template>\n  <p>{{ ticks }}</p>\n</template>\n\n<script setup lang="go">\nimport "shop/clock"\n\nticks := clock.Ticks\n</script>\n`;
+  const file = path.join(dir, "Clock.vue");
+  writeFileSync(file, source);
+  const e = await compileSfc(source, file, { root: dir }).then(() => assert.fail("expected a compile error"), (e) => e);
+  assert.match(e.message, /^Clock\.vue:5:1: the getter of the vue\.Computed made at clock\/clock\.go:9 blocks, .*:\n {4}clock\/clock\.go:10: time\.Sleep\(time\.Millisecond\)/);
 });
 
 test("blockingCalls takes the chain from goesm's explanation when there is one", async () => {
