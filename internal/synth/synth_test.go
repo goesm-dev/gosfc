@@ -267,8 +267,9 @@ v.Expose("count", 1)
 	}
 }
 
-// The events are the string literals passed to the variables holding
-// vue.Emitter(), under whatever name the block imports the package.
+// The events are the string literals, and the constants set to one, passed
+// to what vue.Emitter() returns, under whatever name the block imports the
+// package.
 func TestEmits(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
@@ -304,6 +305,40 @@ import . "github.com/goesm-dev/gosfc/vue"
 e := Emitter()
 e("dot")
 `, []string{"dot"}},
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+const Closed = "closed"
+
+const (
+	Opened string = "opened"
+	A, B = "a", "b"
+	Long = "lo" + "ng"
+	Last = "last"
+)
+
+emit := vue.Emitter()
+
+func Close() {
+	emit(Closed)
+	emit(Opened, 1)
+	emit(Last)
+	vue.Emitter()("direct")
+	bus.emit("another's")
+	// Not a literal or a constant set to one: their names are not known.
+	emit(B)
+	emit(Long)
+	emit("update:" + Last, 1)
+}
+`, []string{"closed", "opened", "last", "direct"}},
+		// An emitter, and no event known by name.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit := vue.Emitter()
+
+func Send(name string) { emit(name) }
+`, []string{}},
 		// Another package's Emitter, or none at all.
 		{`
 import "example.com/app/vue"

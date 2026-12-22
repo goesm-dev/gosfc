@@ -173,10 +173,12 @@ type Output struct {
 	// Vue language plugin also takes a field whose type has nil or is a
 	// bool as optional, by the types goesm gives the fields.)
 	PropOptional []string `json:"propOptional,omitempty"`
-	// Emits are the events the block emits: the string literals passed as
-	// the first argument to a variable holding vue.Emitter(), in source
-	// order and once each.
-	Emits []string `json:"emits,omitempty"`
+	// Emits are the events the block emits: the string literals, and the
+	// constants of the block set to one, passed as the first argument to
+	// what vue.Emitter() returns, in source order and once each. It is empty
+	// rather than nil for a block that calls vue.Emitter() and names no
+	// event this way.
+	Emits []string `json:"emits"`
 	// Exposes are the names the block exposes: the string literals passed
 	// as the first argument to vue.Expose, in source order and once each.
 	Exposes []string `json:"exposes,omitempty"`
@@ -774,50 +776,109 @@ func blankLine(src string) bool {
 	return strings.Count(src[prev:], "\n") > 1
 }
 
-// emits returns the events the block emits: the string literals that are
-// the first argument of a call to a variable assigned vue.Emitter() (emit :=
-// vue.Emitter(), then emit("picked", ...)), wherever in the block they are.
+// emits returns the events the block emits: the first arguments of the calls
+// of a variable assigned vue.Emitter() (emit := vue.Emitter(), then
+// emit("picked", ...)), or of vue.Emitter() itself, wherever in the block
+// they are, that are a string literal or a constant of the block set to one.
 // It reads tokens, as the rest of synth does, so it does not follow the
-// emitter into other functions or packages.
+// emitter into other functions or packages. The result is nil when the block
+// does not call vue.Emitter().
 func emits(items []item) []string {
 	vueName := vuePackageName(items)
 	if vueName == "" || vueName == "_" {
 		return nil
 	}
-	// emitterCall reports whether toks starts with vue.Emitter().
-	emitterCall := func(toks []tok) bool {
+	// emitterCall returns the number of tokens of the call vue.Emitter()
+	// that toks starts with, or 0.
+	emitterCall := func(toks []tok) int {
+		n := 0
 		if vueName != "." {
 			if len(toks) < 2 || toks[0].tok != token.IDENT || toks[0].lit != vueName || toks[1].tok != token.PERIOD {
-				return false
+				return 0
 			}
-			toks = toks[2:]
+			n = 2
 		}
-		return len(toks) >= 3 && toks[0].tok == token.IDENT && toks[0].lit == "Emitter" && toks[1].tok == token.LPAREN && toks[2].tok == token.RPAREN
-	}
-	emitters := map[string]bool{}
-	for _, it := range items {
-		for i := 0; i+2 < len(it.toks); i++ {
-			t := it.toks
-			if t[i].tok == token.IDENT && (t[i+1].tok == token.DEFINE || t[i+1].tok == token.ASSIGN) && emitterCall(t[i+2:]) {
-				emitters[t[i].lit] = true
-			}
+		if len(toks) < n+3 || toks[n].tok != token.IDENT || toks[n].lit != "Emitter" || toks[n+1].tok != token.LPAREN || toks[n+2].tok != token.RPAREN {
+			return 0
 		}
+		return n + 3
 	}
 	var events []string
+	emitters := map[string]bool{}
+	for _, it := range items {
+		for i, t := range it.toks {
+			if n := emitterCall(it.toks[i:]); n > 0 && events == nil {
+				events = []string{}
+			}
+			if t.tok == token.IDENT && i+2 < len(it.toks) && (it.toks[i+1].tok == token.DEFINE || it.toks[i+1].tok == token.ASSIGN) && emitterCall(it.toks[i+2:]) > 0 {
+				emitters[t.lit] = true
+			}
+		}
+	}
+	if events == nil {
+		return nil
+	}
+	consts := stringConsts(items)
 	seen := map[string]bool{}
 	for _, it := range items {
-		for i := 0; i+2 < len(it.toks); i++ {
-			t := it.toks
-			if t[i].tok != token.IDENT || !emitters[t[i].lit] || t[i+1].tok != token.LPAREN || t[i+2].tok != token.STRING {
+		for i, t := range it.toks {
+			n := emitterCall(it.toks[i:])
+			if n == 0 && t.tok == token.IDENT && emitters[t.lit] && (i == 0 || it.toks[i-1].tok != token.PERIOD) {
+				n = 1
+			}
+			// The call's parenthesis, its first argument, and what ends it.
+			args := it.toks[i+n:]
+			if n == 0 || len(args) < 3 || args[0].tok != token.LPAREN || args[2].tok != token.COMMA && args[2].tok != token.RPAREN {
 				continue
 			}
-			if ev, err := strconv.Unquote(t[i+2].lit); err == nil && !seen[ev] {
+			ev, ok := "", false
+			switch args[1].tok {
+			case token.STRING:
+				s, err := strconv.Unquote(args[1].lit)
+				ev, ok = s, err == nil
+			case token.IDENT:
+				ev, ok = consts[args[1].lit]
+			}
+			if ok && !seen[ev] {
 				seen[ev] = true
 				events = append(events, ev)
 			}
 		}
 	}
 	return events
+}
+
+// stringConsts returns the constants of the block's top level that are set
+// to a string literal, each in a specification of its own (const X = "x",
+// also with a type or in a group).
+func stringConsts(items []item) map[string]string {
+	out := map[string]string{}
+	for _, it := range items {
+		if len(it.toks) == 0 || it.toks[0].tok != token.CONST {
+			continue
+		}
+		t := it.toks
+		for i := 1; i+2 < len(t); i++ {
+			// The first token of a specification.
+			if t[i].tok != token.IDENT || i > 1 && t[i-1].tok != token.LPAREN && t[i-1].tok != token.SEMICOLON {
+				continue
+			}
+			j := i + 1
+			if t[j].tok == token.IDENT {
+				j++ // its type
+			}
+			if j+1 >= len(t) || t[j].tok != token.ASSIGN || t[j+1].tok != token.STRING {
+				continue
+			}
+			if j+2 < len(t) && t[j+2].tok != token.SEMICOLON && t[j+2].tok != token.RPAREN {
+				continue
+			}
+			if s, err := strconv.Unquote(t[j+1].lit); err == nil {
+				out[t[i].lit] = s
+			}
+		}
+	}
+	return out
 }
 
 // exposes returns the names the block exposes: the string literals that are

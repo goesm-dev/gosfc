@@ -160,9 +160,15 @@ export async function compileSfc(code, filename, opts) {
         `import { useGo as __gosfc_useGo } from ${JSON.stringify(RUNTIME_ID)};`,
         `const __gosfc = __gosfc_useGo(__gosfc_setup, ${version});`,
       ];
+  // The events the block emits, so that Vue does not take a listener of one
+  // for an attribute, which falls through to the root element: @click of the
+  // parent would run for the event and for the click of a root <button>. The
+  // emits option of a plain <script>, which defineEmits would replace,
+  // declares them itself.
+  const emits = synth.emits && !(await declaresEmits(descriptor.script)) ? `defineEmits(${JSON.stringify(synth.emits)}); ` : "";
   // What the block exposes with vue.Expose (an empty object closes the
   // instance, as a <script setup> without defineExpose does).
-  glue.push("defineExpose(__gosfc.exposed);");
+  glue.push(emits + "defineExpose(__gosfc.exposed);");
   const bindings = (synth.bindings ?? []).filter((b) => !vb.used || vb.used.includes(b.name));
   glue.push(...bindings.map((b) => `const ${b.name} = __gosfc.binding(${JSON.stringify(b.name)});`));
   // Keep the line count so positions after the block do not move.
@@ -215,6 +221,24 @@ async function undeclaredReads(scope, synth, descriptor) {
     return [];
   }
   return scope.reads.filter((r) => !known.has(r.name) && !r.name.startsWith("$"));
+}
+
+/**
+ * Whether the options a plain <script> exports have emits.
+ * @param {import("@vue/compiler-sfc").SFCScriptBlock | null} script
+ */
+async function declaresEmits(script) {
+  if (!script || !/\bemits\b/.test(script.content)) return false;
+  const { parseAst } = await import("vite");
+  let ast;
+  try {
+    ast = parseAst(script.content, { lang: script.lang === "tsx" || script.lang === "jsx" ? script.lang : "ts" });
+  } catch {
+    return false; // the Vue tooling reports the plain <script>'s errors
+  }
+  const d = ast.body.find((st) => st.type === "ExportDefaultDeclaration")?.declaration;
+  const options = d?.type === "CallExpression" ? d.arguments[0] : d; // defineComponent({ ... })
+  return options?.type === "ObjectExpression" && options.properties.some((p) => p.type === "Property" && (p.key.name ?? p.key.value) === "emits");
 }
 
 /** The names a destructuring pattern (or an identifier) declares. */
