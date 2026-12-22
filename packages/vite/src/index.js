@@ -68,6 +68,7 @@ import {
   RUNTIME_ID,
   scanAstro,
   scanGoModule,
+  vueGoImports,
 } from "./compile.js";
 import { findGoModule, goStamp } from "./gomod.js";
 import { GoProgram } from "./program.js";
@@ -78,7 +79,6 @@ const TREE_PREFIX = PREFIX + "goesm/";
 const GO_PREFIX = TREE_PREFIX;
 const RT_PREFIX = TREE_PREFIX + "@goesm/runtime/";
 const BRIDGE_ID = RUNTIME_ID;
-const GO_IMPORT = /["']go:/;
 // Relative specifiers in goesm's modules: import / export ... from "./x.ts", import("../y.ts").
 const REL_IMPORTS = /(\b(?:from|import)\s*\(?\s*)"(\.\.?\/[^"]+)"/g;
 const CONVERT_ID = PREFIX + "convert.js";
@@ -490,13 +490,13 @@ export default function gosfc(options = {}) {
       if (source.startsWith("go:")) {
         const importPath = source.slice(3);
         // The glue of a .vue file imports the package its transform just
-        // compiled. Any other module (.js, .ts, .astro) gets the package
+        // compiled from its Go block. Any other import gets the package
         // compiled here, in the Go module of the importing file.
         const file = importer?.split("?")[0];
-        if (file && !file.startsWith(PREFIX) && !file.startsWith("\0") && !file.endsWith(".vue")) {
+        const p = file && programFor(file, envOf(this));
+        if (file && !file.startsWith(PREFIX) && !file.startsWith("\0") && !(file.endsWith(".vue") && p?.blocks.has(importPath))) {
           await compileImport(importPath, file, this);
         }
-        const p = file && programFor(file, envOf(this));
         const id = p && idOf(p, importPath);
         if (!id) {
           this.error(`gosfc: Go package ${importPath} was not compiled; import it from <script setup lang="go"> or from a module inside a Go module`);
@@ -575,7 +575,7 @@ export default function gosfc(options = {}) {
         // so that the .go files they come from are watched on behalf of this
         // module (an edit then reloads it). The packages a module no longer
         // imports leave the program.
-        const imports = GO_IMPORT.test(code) ? goImports(code) : [];
+        const imports = goImports(code);
         for (const i of imports) await compileImport(i, file, this);
         if (file.endsWith(".astro")) await astroModuleImports(this, file, id, code, imports);
         else if (id === file) await forget(file, new Set(imports), true);
@@ -583,6 +583,10 @@ export default function gosfc(options = {}) {
       }
       const vueFile = vueMainFile(id);
       if (!vueFile) return null;
+      // Its TypeScript or JavaScript <script> may import Go too.
+      const imports = vueGoImports(code, vueFile);
+      for (const i of imports) await compileImport(i, vueFile, this);
+      await forget(vueFile, new Set(imports), true);
       if (!mayHaveGoSetup(code)) {
         // A component whose Go block was removed.
         dropCompiled(vueFile);
