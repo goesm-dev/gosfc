@@ -802,13 +802,9 @@ func emits(goSrc string) []string {
 	if f == nil {
 		return nil
 	}
-	// A vue package whose Emitter returns a type of its own.
 	vue := types.NewPackage(VuePackage, "vue")
-	str := types.NewParam(token.NoPos, vue, "", types.Typ[types.String])
-	args := types.NewParam(token.NoPos, vue, "", types.NewSlice(types.NewInterfaceType(nil, nil)))
-	emitter := types.NewNamed(types.NewTypeName(token.NoPos, vue, "emitter", nil), types.NewSignatureType(nil, nil, nil, types.NewTuple(str, args), nil, true), nil)
-	result := types.NewTuple(types.NewParam(token.NoPos, vue, "", emitter))
-	vue.Scope().Insert(types.NewFunc(token.NoPos, vue, "Emitter", types.NewSignatureType(nil, nil, nil, nil, result, false)))
+	emitter := types.NewFunc(token.NoPos, vue, "Emitter", types.NewSignatureType(nil, nil, nil, nil, nil, false))
+	vue.Scope().Insert(emitter)
 	vue.MarkComplete()
 	conf := types.Config{
 		Importer: importerFunc(func(path string) (*types.Package, error) {
@@ -826,16 +822,12 @@ func emits(goSrc string) []string {
 	}
 	conf.Check(f.Name.Name, fset, []*ast.File{f}, &info)
 
-	isEmitter := func(e ast.Expr) bool { return info.Types[e].Type == emitter }
-	// Whether a variable is an emitter: all that may be its value is. (Its
-	// type does not say: var emit func(string, ...any), then
-	// emit = vue.Emitter().)
-	set := map[types.Object]bool{}
-	assign := func(name ast.Expr, isEmitter bool) {
+	// What each variable is set to, nil for what is not an expression here.
+	values := map[types.Object][]ast.Expr{}
+	set := func(name, value ast.Expr) {
 		if id, ok := ast.Unparen(name).(*ast.Ident); ok {
 			if o := info.ObjectOf(id); o != nil {
-				before, again := set[o]
-				set[o] = isEmitter && (before || !again)
+				values[o] = append(values[o], value)
 			}
 		}
 	}
@@ -844,37 +836,64 @@ func emits(goSrc string) []string {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for i := range n.Lhs {
-				assign(n.Lhs[i], isEmitter(n.Rhs[min(i, len(n.Rhs)-1)]))
+				if len(n.Lhs) == len(n.Rhs) {
+					set(n.Lhs[i], n.Rhs[i])
+				} else {
+					set(n.Lhs[i], nil)
+				}
 			}
 		case *ast.ValueSpec:
 			for i := range min(len(n.Names), len(n.Values)) {
-				assign(n.Names[i], isEmitter(n.Values[i]))
+				set(n.Names[i], n.Values[i])
 			}
 		case *ast.RangeStmt:
-			assign(n.Key, false)
-			assign(n.Value, false)
+			set(n.Key, nil)
+			set(n.Value, nil)
 		case *ast.UnaryExpr:
 			if n.Op == token.AND {
-				assign(n.X, false) // set through the pointer
+				set(n.X, nil) // through the pointer
 			}
 		case *ast.Field: // a parameter or a result
 			for _, name := range n.Names {
-				assign(name, false)
+				set(name, nil)
 			}
 		case *ast.CallExpr:
 			calls = append(calls, n)
 		}
 	}
+	// isEmitter reports whether e is vue.Emitter() or a variable of which
+	// every value is, seen being the variables already followed.
+	var isEmitter func(e ast.Expr, seen map[types.Object]bool) bool
+	isEmitter = func(e ast.Expr, seen map[types.Object]bool) bool {
+		switch e := ast.Unparen(e).(type) {
+		case *ast.CallExpr:
+			switch f := ast.Unparen(e.Fun).(type) {
+			case *ast.Ident:
+				return info.Uses[f] == emitter
+			case *ast.SelectorExpr:
+				return info.Uses[f.Sel] == emitter
+			}
+		case *ast.Ident:
+			o := info.Uses[e]
+			if seen[o] {
+				return true
+			}
+			seen[o] = true
+			for _, v := range values[o] {
+				if !isEmitter(v, seen) {
+					return false
+				}
+			}
+			return len(values[o]) > 0
+		}
+		return false
+	}
 	var events []string
 	for _, c := range calls {
-		if isEmitter(c) && events == nil {
+		if isEmitter(c, nil) && events == nil {
 			events = []string{}
 		}
-		emits := isEmitter(c.Fun)
-		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok {
-			emits = set[info.Uses[id]]
-		}
-		if !emits || len(c.Args) == 0 {
+		if len(c.Args) == 0 || !isEmitter(c.Fun, map[types.Object]bool{}) {
 			continue
 		}
 		if v := info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String && !slices.Contains(events, constant.StringVal(v)) {

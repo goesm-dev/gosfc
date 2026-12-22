@@ -439,10 +439,14 @@ func Mute() {
 	emit("click")
 	alias("sent")
 	done("done")
+	copied := emit
+	copied("copied")
+	twice := alias
+	twice("twice")
 }
 
 done = vue.Emitter()
-`, []string{"sent"}},
+`, []string{"sent", "twice"}},
 		// An emitter, and no event known by name.
 		{`
 import "github.com/goesm-dev/gosfc/vue"
