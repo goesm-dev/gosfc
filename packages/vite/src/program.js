@@ -61,6 +61,8 @@ export class GoProgram {
     this.importers = new Map();
     /** @type {Outcome | null} */
     this.outcome = null;
+    /** How often a .go file changed (invalidate). */
+    this.edits = 0;
     /** @type {Map<string, string[]>} import path -> goFilesOf */
     this.closures = new Map();
     this.queue = Promise.resolve();
@@ -173,6 +175,7 @@ export class GoProgram {
 
   /** Makes the next lowering compile again (a .go file changed). */
   invalidate() {
+    this.edits++;
     if (this.outcome) this.outcome.key = null;
   }
 
@@ -183,11 +186,16 @@ export class GoProgram {
     return p;
   }
 
-  /** What the program is compiled from: its blocks, its imports and the .go files it read. */
-  key(goFiles) {
+  /**
+   * What the program is compiled from: its blocks, its imports and the .go files it read.
+   * @param {string[]} goFiles
+   * @param {Map<string, GoBlock>} [blocks]
+   * @param {string[]} [imports]
+   */
+  key(goFiles, blocks = this.blocks, imports = this.imports) {
     const h = createHash("sha256");
-    for (const b of [...this.blocks.values()].sort((a, b) => (a.importPath < b.importPath ? -1 : 1))) h.update(b.importPath + "\0" + b.go + "\0");
-    for (const i of [...this.imports].sort()) h.update(i + "\0");
+    for (const b of [...blocks.values()].sort((a, b) => (a.importPath < b.importPath ? -1 : 1))) h.update(b.importPath + "\0" + b.go + "\0");
+    for (const i of [...imports].sort()) h.update(i + "\0");
     h.update(goFiles.map((f) => (existsSync(f) ? statSync(f).mtimeMs : 0)).join(","));
     return h.digest("hex");
   }
@@ -196,12 +204,23 @@ export class GoProgram {
   async compileNow() {
     if (this.outcome?.key && this.outcome.key === this.key(this.outcome.goFiles)) return this.outcome;
     const goesm = await goTool(this.mod.dir, "goesm");
-    const active = new Map(this.blocks);
+    // What this compilation starts with: what joins or changes while it runs
+    // is for the next one, which has another key.
+    const blocks = new Map(this.blocks);
+    const imports = this.imports;
+    const edits = this.edits;
+    /** @param {Omit<Outcome, "key">} o */
+    const done = (o) => {
+      this.outcome = { ...o, key: this.edits === edits ? this.key(o.goFiles, blocks, imports) : null };
+      this.closures = new Map();
+      return this.outcome;
+    };
+    const active = new Map(blocks);
     /** @type {Map<string, GoDiagnostic[]>} */
     const failed = new Map();
     for (;;) {
-      const patterns = [...[...active.values()].map((b) => b.pattern), ...this.imports];
-      if (!patterns.length) return this.done({ modules: [], runtime: [], goFiles: [], failed, error: null });
+      const patterns = [...[...active.values()].map((b) => b.pattern), ...imports];
+      if (!patterns.length) return done({ modules: [], runtime: [], goFiles: [], failed, error: null });
       const overlay = {};
       for (const b of active.values()) overlay[path.join(b.synthDir, "setup.go")] = b.go;
       const res = await emitTS({ goesm, moduleDir: this.mod.dir, overlay, patterns });
@@ -211,7 +230,7 @@ export class GoProgram {
       }
       if (res.ok) {
         const goFiles = await watchedGoFiles(res.modules, this.mod.dir);
-        return this.done({ modules: res.modules, runtime: res.runtime, goFiles, failed, error: null });
+        return done({ modules: res.modules, runtime: res.runtime, goFiles, failed, error: null });
       }
       // The errors of blocks leave those blocks out; any other error is the
       // whole program's.
@@ -236,13 +255,6 @@ export class GoProgram {
         active.delete(p);
       }
     }
-  }
-
-  /** @param {Omit<Outcome, "key">} o */
-  done(o) {
-    this.outcome = { ...o, key: this.key(o.goFiles) };
-    this.closures = new Map();
-    return this.outcome;
   }
 
   /**

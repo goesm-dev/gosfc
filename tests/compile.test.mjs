@@ -632,6 +632,35 @@ test("go: imports in comments and other strings import nothing", async () => {
   assert.deepEqual(goImports(code), ["example.com/a", "example.com/b", "example.com/c"]);
 });
 
+test("what joins or changes a program while it compiles is compiled too", async (t) => {
+  const { GoProgram } = await import("../packages/vite/src/program.js");
+  const { findGoModule } = await import("../packages/vite/src/gomod.js");
+  const dir = path.join(app, "src", "tmpjoin");
+  mkdirSync(dir);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "join.go");
+  writeFileSync(source, "package tmpjoin\n\nfunc N() int { return 111 }\n");
+  const joined = "example.com/fixture/src/tmpjoin";
+  const importer = path.join(dir, "join.js");
+  const program = new GoProgram(findGoModule(app));
+  const running = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+  // An import: another module's, such as the entry of an endpoint.
+  const first = program.lowerImport("example.com/fixture/src/cart/pkg", importer);
+  await running();
+  const second = await program.lowerImport(joined, importer);
+  assert.match(second.modules.find((m) => m.importPath === joined)?.code ?? "", /111/);
+  await first;
+
+  // An edit of a .go file: the compilation it runs into is not the last.
+  program.invalidate();
+  const before = program.compile();
+  await running();
+  program.invalidate();
+  assert.notEqual(await program.compile(), await before);
+  assert.equal(await program.compile(), await program.compile());
+});
+
 test("files imported by //goesm:import, lazy ones too, become absolute paths", async () => {
   const { absoluteFileImports } = await import("../packages/vite/src/goesm.js");
   const out = path.join(path.sep, "tmp", "out");
