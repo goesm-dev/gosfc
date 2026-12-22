@@ -160,7 +160,7 @@ vue.Watch(func() int { return seconds.Get() }, func(n int) { emit("tick", n) })
 * テンプレートから呼んだ Go 関数は、その中で読んだ Ref が変わると再実行されます。
 * `vue.NewComputed` はキャッシュされる派生値を作ります。`vue.Watch` と `vue.WatchEffect` は副作用を実行し、コンポーネントの props が変わったときにも再実行されます。`vue.Flush("post")` を渡すと Vue がページを更新した後に、`vue.Flush("sync")` なら `Set` のたびにすぐ実行します（`vue.Watch(src, cb, vue.Flush("post"))`）。Vue と同じく標準は `"pre"` です。`Watch` のソースはどの型でもかまいません。値は `==` で、`js.Value` は `Equal` で比べ、比べられない値（スライス、マップ、関数）は毎回新しい値とみなします。`Ref` の `Set` も同じように比べます。
 * `vue.Expose("Focus", Focus)` は、`defineExpose` と同じく、親がテンプレート ref から使えるプロパティを足します。関数は呼べて（イベントハンドラと同じくコンポーネントを再レンダーします）、`Ref` と `Computed` は今の値として読め、ほかの値は読むときに goesm が Go から JavaScript に渡す値と同じく変換されます。何も公開しないコンポーネントは、`<script setup>` と同じく閉じています。vue-tsc には公開した名前が `any` 型で見えます。
-* `vue.OnMounted`、`OnBeforeUnmount`、`OnUnmounted`、`vue.Emitter`、`vue.Expose` は setup 中のコンポーネントに結び付くので、ブロックのトップレベルで呼びます。ブロックが emit するイベントは、`defineEmits` と同じように宣言されます。そのため、`click` を emit するコンポーネントに付けた親の `@click` は、そのイベントでだけ呼ばれ、ルート要素のクリックでは呼ばれません。宣言されるのは、`vue.Emitter()` が返す関数に文字列リテラルか、それを値とするブロックの定数（`const Closed = "closed"`）で渡す名前です。ほかの書き方の名前で emit するイベントは、Go ブロックの隣に置く普通の `<script>` の `emits` オプションで宣言してください（`export default { emits: ["closed"] }`。gosfc の宣言の代わりになるので、すべてのイベントを書きます）。宣言されていないイベントは、開発時に Vue が警告します。`ModelValue` の props と `emit("update:modelValue", v)` で、コンポーネントが `v-model` に対応します。
+* `vue.OnMounted`、`OnBeforeUnmount`、`OnUnmounted`、`vue.Emitter`、`vue.Expose` は setup 中のコンポーネントに結び付くので、ブロックのトップレベルで呼びます。ブロックが emit するイベントは、`defineEmits` と同じように宣言されます。そのため、`click` を emit するコンポーネントに付けた親の `@click` は、そのイベントでだけ呼ばれ、ルート要素のクリックでは呼ばれません。宣言されるのは、`vue.Emitter()` が返す関数に文字列リテラルかブロックの定数（`const Closed = "closed"`）で渡す名前です。ほかの書き方の名前で emit するイベントは、Go ブロックの隣に置く普通の `<script>` の `emits` オプションで宣言してください（`export default { emits: ["closed"] }`。gosfc の宣言の代わりになるので、すべてのイベントを書きます）。宣言されていないイベントは、開発時に Vue が警告します。`ModelValue` の props と `emit("update:modelValue", v)` で、コンポーネントが `v-model` に対応します。
 * goesm のビルド以外（`go test`）では、Ref と Computed は値を保持・計算し、ウォッチャーとフックは実行されません。
 * gosfc には goesm v0.0.1-beta.6 以降が必要です。`any` に入ったハンドルがメソッドを持ち、複数のパッケージを 1 つのプログラムとしてビルドでき、アプリのほかの関数値がブロックしても、コンポーネントの関数変数 (`update := func() {...}`) で setup が async にならない版です。
 
@@ -353,7 +353,7 @@ function onRated(stars: number) {
 
 制限:
 
-* ほかの関数やパッケージを通して emit するイベントや、名前が文字列リテラルでも、それを値とするブロックの定数でもないイベントは宣言されません。宣言されていないイベントを vue-tsc が報告するのは `checkUnknownEvents` のときだけです。
+* ほかの関数やパッケージを通して emit するイベントや、名前が文字列リテラルでもブロックの定数でもないイベントは宣言されません。宣言されていないイベントを vue-tsc が報告するのは `checkUnknownEvents` のときだけです。
 * Props に埋め込んだ struct のフィールドは props として宣言されません。実行時も Vue の props ではなく、属性から読みます。
 
 ## ベンチマーク

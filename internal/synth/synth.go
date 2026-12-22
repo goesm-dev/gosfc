@@ -46,13 +46,19 @@
 // standard go/scanner (tracking only bracket depth and the automatic
 // semicolons the scanner inserts) and looks at the first tokens of each item to
 // classify it and to read the names it declares. Everything else, including
-// all syntax and type errors, is left to the Go toolchain.
+// all syntax and type errors, is left to the Go toolchain. Only the events a
+// block emits are read from the synthetic file, with go/types (emits).
 package synth
 
 import (
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/parser"
 	"go/scanner"
 	"go/token"
+	"go/types"
 	"reflect"
 	"slices"
 	"sort"
@@ -173,11 +179,11 @@ type Output struct {
 	// Vue language plugin also takes a field whose type has nil or is a
 	// bool as optional, by the types goesm gives the fields.)
 	PropOptional []string `json:"propOptional,omitempty"`
-	// Emits are the events the block emits: the string literals, and the
-	// constants of the block set to one, passed as the first argument to
-	// what vue.Emitter() returns, in source order and once each. It is empty
-	// rather than nil for a block that calls vue.Emitter() and names no
-	// event this way.
+	// Emits are the events the block emits: the constant strings (literals,
+	// constants of the block and expressions of these) passed as the first
+	// argument to what vue.Emitter() returns, in source order and once each.
+	// It is empty rather than nil for a block that calls vue.Emitter() and
+	// names no event this way.
 	Emits []string `json:"emits"`
 	// Exposes are the names the block exposes: the string literals passed
 	// as the first argument to vue.Expose, in source order and once each.
@@ -473,7 +479,6 @@ func Build(in Input) Output {
 		body.WriteByte('\n')
 	}
 
-	out.Emits = emits(items)
 	out.Exposes = exposes(items)
 
 	var b strings.Builder
@@ -522,6 +527,9 @@ func Build(in Input) Output {
 	}
 	b.WriteString("}\nreturn nil\n}\n}\n")
 	out.Go = b.String()
+	if vuePackageName(items) != "" {
+		out.Emits = emits(out.Go)
+	}
 	return out
 }
 
@@ -776,211 +784,95 @@ func blankLine(src string) bool {
 	return strings.Count(src[prev:], "\n") > 1
 }
 
-// emits returns the events the block emits: the first arguments of the calls
-// of a variable assigned vue.Emitter() (emit := vue.Emitter(), then
-// emit("picked", ...)), or of vue.Emitter() itself, wherever in the block
-// they are, that are a string literal or a constant of the block set to one
-// (that nothing hides there). It reads tokens, as the rest of synth does, so it does not follow the
-// emitter into other functions or packages. The result is nil when the block
-// does not call vue.Emitter().
-func emits(items []item) []string {
-	vueName := vuePackageName(items)
-	if vueName == "" || vueName == "_" {
+// emits returns the events the block emits: the first arguments that are
+// constant strings in the calls of what vue.Emitter() returns, or of a
+// variable set to it (emit := vue.Emitter(), then emit("picked", ...)),
+// wherever in the block they are. goSrc is the synthetic file. An emitter is
+// not followed through parameters and results. The result is nil when the
+// block does not call vue.Emitter().
+//
+// Which emit and which constant a name means follows from Go's scopes, so
+// go/types resolves the file, without its imports: what their packages
+// declare has no type, and the errors are for goesm to report.
+func emits(goSrc string) []string {
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, "", goSrc, parser.SkipObjectResolution)
+	if f == nil {
 		return nil
 	}
-	// emitterCall returns the number of tokens of the call vue.Emitter()
-	// that toks starts with, or 0.
-	emitterCall := func(toks []tok) int {
-		n := 0
-		if vueName != "." {
-			if len(toks) < 2 || toks[0].tok != token.IDENT || toks[0].lit != vueName || toks[1].tok != token.PERIOD {
-				return 0
+	// A vue package whose Emitter returns a type of its own.
+	vue := types.NewPackage(VuePackage, "vue")
+	str := types.NewParam(token.NoPos, vue, "", types.Typ[types.String])
+	args := types.NewParam(token.NoPos, vue, "", types.NewSlice(types.NewInterfaceType(nil, nil)))
+	emitter := types.NewNamed(types.NewTypeName(token.NoPos, vue, "emitter", nil), types.NewSignatureType(nil, nil, nil, types.NewTuple(str, args), nil, true), nil)
+	result := types.NewTuple(types.NewParam(token.NoPos, vue, "", emitter))
+	vue.Scope().Insert(types.NewFunc(token.NoPos, vue, "Emitter", types.NewSignatureType(nil, nil, nil, nil, result, false)))
+	vue.MarkComplete()
+	conf := types.Config{
+		Importer: importerFunc(func(path string) (*types.Package, error) {
+			if path == VuePackage {
+				return vue, nil
 			}
-			n = 2
-		}
-		if len(toks) < n+3 || toks[n].tok != token.IDENT || toks[n].lit != "Emitter" || toks[n+1].tok != token.LPAREN || toks[n+2].tok != token.RPAREN {
-			return 0
-		}
-		return n + 3
+			return nil, errors.New("not read")
+		}),
+		Error: func(error) {},
 	}
-	var events []string
-	emitters := map[string]bool{}
-	for _, it := range items {
-		for i, t := range it.toks {
-			if n := emitterCall(it.toks[i:]); n > 0 && events == nil {
-				events = []string{}
-			}
-			if t.tok == token.IDENT && i+2 < len(it.toks) && (it.toks[i+1].tok == token.DEFINE || it.toks[i+1].tok == token.ASSIGN) && emitterCall(it.toks[i+2:]) > 0 {
-				emitters[t.lit] = true
+	info := types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Defs:  map[*ast.Ident]types.Object{},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	conf.Check(f.Name.Name, fset, []*ast.File{f}, &info)
+
+	isEmitter := func(e ast.Expr) bool { return info.Types[e].Type == emitter }
+	// The variables of another type that are set to an emitter
+	// (var emit func(string, ...any), then emit = vue.Emitter()).
+	set := map[types.Object]bool{}
+	assign := func(name, value ast.Expr) {
+		if id, ok := ast.Unparen(name).(*ast.Ident); ok && isEmitter(value) {
+			if o := info.ObjectOf(id); o != nil {
+				set[o] = true
 			}
 		}
 	}
-	if events == nil {
-		return nil
-	}
-	consts := stringConsts(items)
-	seen := map[string]bool{}
-	for _, it := range items {
-		s := scopes{toks: it.toks, emitter: func(i int) bool { return emitterCall(it.toks[i:]) > 0 }}
-		s.push()
-		for i, t := range it.toks {
-			s.next(i)
-			n := emitterCall(it.toks[i:])
-			if n == 0 && t.tok == token.IDENT && emitters[t.lit] && !s.hidden(t.lit) && (i == 0 || it.toks[i-1].tok != token.PERIOD) {
-				n = 1
-			}
-			// The call's parenthesis, its first argument, and what ends it.
-			args := it.toks[i+n:]
-			if n == 0 || len(args) < 3 || args[0].tok != token.LPAREN || args[2].tok != token.COMMA && args[2].tok != token.RPAREN {
-				continue
-			}
-			ev, ok := "", false
-			switch args[1].tok {
-			case token.STRING:
-				s, err := strconv.Unquote(args[1].lit)
-				ev, ok = s, err == nil
-			case token.IDENT:
-				if !s.hidden(args[1].lit) {
-					ev, ok = consts[args[1].lit]
+	var calls []*ast.CallExpr
+	for n := range ast.Preorder(f) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if len(n.Lhs) == len(n.Rhs) {
+				for i := range n.Lhs {
+					assign(n.Lhs[i], n.Rhs[i])
 				}
 			}
-			if ok && !seen[ev] {
-				seen[ev] = true
-				events = append(events, ev)
+		case *ast.ValueSpec:
+			if len(n.Names) == len(n.Values) {
+				for i := range n.Names {
+					assign(n.Names[i], n.Values[i])
+				}
 			}
+		case *ast.CallExpr:
+			calls = append(calls, n)
+		}
+	}
+	var events []string
+	for _, c := range calls {
+		if isEmitter(c) && events == nil {
+			events = []string{}
+		}
+		id, _ := ast.Unparen(c.Fun).(*ast.Ident)
+		if len(c.Args) == 0 || !isEmitter(c.Fun) && (id == nil || !set[info.Uses[id]]) {
+			continue
+		}
+		if v := info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String && !slices.Contains(events, constant.StringVal(v)) {
+			events = append(events, constant.StringVal(v))
 		}
 	}
 	return events
 }
 
-// stringConsts returns the constants of the block's top level that are set
-// to a string literal, each in a specification of its own (const X = "x",
-// also with a type or in a group).
-func stringConsts(items []item) map[string]string {
-	out := map[string]string{}
-	for _, it := range items {
-		if len(it.toks) == 0 || it.toks[0].tok != token.CONST {
-			continue
-		}
-		t := it.toks
-		for i := 1; i+2 < len(t); i++ {
-			// The first token of a specification.
-			if t[i].tok != token.IDENT || i > 1 && t[i-1].tok != token.LPAREN && t[i-1].tok != token.SEMICOLON {
-				continue
-			}
-			j := i + 1
-			if t[j].tok == token.IDENT {
-				j++ // its type
-			}
-			if j+1 >= len(t) || t[j].tok != token.ASSIGN || t[j+1].tok != token.STRING {
-				continue
-			}
-			if j+2 < len(t) && t[j+2].tok != token.SEMICOLON && t[j+2].tok != token.RPAREN {
-				continue
-			}
-			if s, err := strconv.Unquote(t[j+1].lit); err == nil {
-				out[t[i].lit] = s
-			}
-		}
-	}
-	return out
-}
+type importerFunc func(path string) (*types.Package, error)
 
-// scopes follows, over the tokens of an item, the names that parameters,
-// results, := and the var and const of a function declare, which hide those
-// of the block's top level. A name declared in the header of an if, for or
-// switch stays hidden to the end of the block around it.
-type scopes struct {
-	toks []tok
-	// emitter reports whether the tokens from i on call vue.Emitter().
-	emitter func(i int) bool
-	// stack has the names declared in each open brace, the item itself
-	// first: false for one that holds an emitter.
-	stack []map[string]bool
-	// params are the names of the signature that ends at the token sigEnd,
-	// until its body.
-	params []string
-	sigEnd int
-}
-
-func (s *scopes) push() { s.stack = append(s.stack, map[string]bool{}) }
-
-func (s *scopes) declare(name string, hides bool) { s.stack[len(s.stack)-1][name] = hides }
-
-// hidden reports whether name is declared below the block's top level, at
-// the token next was called with last.
-func (s *scopes) hidden(name string) bool {
-	for i := len(s.stack) - 1; i >= 0; i-- {
-		if hides, ok := s.stack[i][name]; ok {
-			return hides
-		}
-	}
-	return false
-}
-
-// next goes on to the token i, the one after the last.
-func (s *scopes) next(i int) {
-	t := s.toks
-	switch t[i].tok {
-	case token.LBRACE:
-		s.push()
-		if i > 0 && (t[i-1].tok == token.INTERFACE || t[i-1].tok == token.STRUCT) {
-			return // of a type in the signature
-		}
-		for _, n := range s.params {
-			s.declare(n, true)
-		}
-		s.params = nil
-	case token.RBRACE:
-		if len(s.stack) > 1 {
-			s.stack = s.stack[:len(s.stack)-1]
-		}
-	case token.SEMICOLON:
-		s.params = nil // a function type, without a body
-	case token.DEFINE:
-		if names := defineNames(t); i < 2*len(names) {
-			return // the item's own: names of the top level
-		}
-		for j := i - 1; j >= 0 && t[j].tok == token.IDENT; j -= 2 {
-			s.declare(t[j].lit, !s.emitter(i+1))
-			if j == 0 || t[j-1].tok != token.COMMA {
-				break
-			}
-		}
-	case token.VAR, token.CONST:
-		if i == 0 {
-			return // the item's own
-		}
-		for _, n := range declNames(t[i+1:]) {
-			s.declare(n.lit, true)
-		}
-	case token.FUNC:
-		if i < s.sigEnd {
-			return // the type of a parameter
-		}
-		// The receiver, the parameters and the results are in the
-		// parentheses up to the body. The types of unnamed ones are taken
-		// for names too: they name no event.
-		s.params = nil
-		depth := 0
-		for j := i + 1; j < len(t); j++ {
-			s.sigEnd = j
-			switch t[j].tok {
-			case token.LPAREN:
-				depth++
-			case token.RPAREN:
-				depth--
-			case token.IDENT:
-				if depth == 1 && (t[j-1].tok == token.LPAREN || t[j-1].tok == token.COMMA) {
-					s.params = append(s.params, t[j].lit)
-				}
-			}
-			if depth < 0 || depth == 0 && (t[j].tok == token.LBRACE || t[j].tok == token.SEMICOLON || t[j].tok == token.COMMA) {
-				break
-			}
-		}
-	}
-}
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
 // exposes returns the names the block exposes: the string literals that are
 // the first argument of a call vue.Expose("name", ...), wherever in the block

@@ -325,12 +325,14 @@ func Close() {
 	emit(Last)
 	vue.Emitter()("direct")
 	bus.emit("another's")
-	// Not a literal or a constant set to one: their names are not known.
 	emit(B)
 	emit(Long)
 	emit("update:" + Last, 1)
+	// Not constants, or of another package: their names are not known.
+	emit("update:" + name)
+	emit(bus.Name)
 }
-`, []string{"closed", "opened", "last", "direct"}},
+`, []string{"closed", "opened", "last", "direct", "b", "long", "update:last"}},
 		// A parameter, a variable or a result hides the constant, or the
 		// emitter, of its name where it is declared.
 		{`
@@ -352,7 +354,7 @@ emit := vue.Emitter()
 func Send(f func(Shown string) interface{}, Param, Second string) (Result string) {
 	Local := Param
 	var Var = Second
-	const Inner = "x"
+	const Inner = "inside"
 	for _, Ranged := range []string{Local, Var} {
 		emit(Ranged)
 	}
@@ -390,8 +392,26 @@ e := func() func(string, ...any) {
 	e("made here")
 	return e
 }()
-e(Local)
-`, []string{"shown", "param", "changed", "made here", "local"}},
+e("through a result")
+`, []string{"inside", "shown", "param", "changed", "made here"}},
+		// Each name of an assignment has its own value.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit, log := vue.Emitter(), func(string, ...any) {}
+var note, send = log, vue.Emitter()
+var later func(string, ...any)
+
+func Send() {
+	emit("changed")
+	log("click")
+	send("sent")
+	note("focus")
+}
+
+later = vue.Emitter()
+later("later")
+`, []string{"changed", "sent", "later"}},
 		// An emitter, and no event known by name.
 		{`
 import "github.com/goesm-dev/gosfc/vue"
