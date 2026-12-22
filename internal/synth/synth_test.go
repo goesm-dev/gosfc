@@ -420,6 +420,18 @@ emit := vue.Emitter()
 send := vue.Emitter()
 alias := send
 done, ok := quiet()
+next, ptr := vue.Emitter(), vue.Emitter()
+
+for _, next = range []func(string, ...any){func(string, ...any) {}} {
+	next("next")
+}
+replace(&ptr)
+ptr("ptr")
+
+func Param(emit func(string, ...any)) {
+	emit("param")
+	emit = vue.Emitter()
+}
 
 func Mute() {
 	emit("changed")

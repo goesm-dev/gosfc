@@ -271,7 +271,7 @@ test("the events a Go block emits are declared, as defineEmits does", async () =
   assert.match(await compiled(sfc("", 'emit := vue.Emitter()\n\nfunc Press() { emit(vue.NewRef("x").Get()) }')), /^defineEmits\(\[\]\); /m);
   // No emitter, or a plain <script> whose options have emits: they stay.
   assert.doesNotMatch(await compiled(sfc("", "n := vue.NewRef(0)\n\nfunc Press() { n.Set(1) }")), /defineEmits/);
-  for (const options of ['{ emits: ["click", "later"] }', 'defineComponent({ inheritAttrs: false, "emits": [] })', "options", "{ ...options }", '{ ["em" + "its"]: ["later"] }']) {
+  for (const options of ['{ emits: ["click", "later"] }', 'defineComponent({ inheritAttrs: false, "emits": [] })', "options", "{ ...options }", '{ ["em" + "its"]: ["later"] }', "options({})"]) {
     const code = await compiled(sfc(`<script lang="ts">\nimport { defineComponent } from "vue";\nimport options from "./options";\nexport default ${options};\n</script>\n`, block));
     assert.doesNotMatch(code, /defineEmits/, options);
   }

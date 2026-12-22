@@ -241,7 +241,7 @@ async function declaresEmits(script) {
   }
   const d = ast.body.find((st) => st.type === "ExportDefaultDeclaration")?.declaration;
   if (!d) return false;
-  const options = d.type === "CallExpression" ? d.arguments[0] : d; // defineComponent({ ... })
+  const options = d.type === "CallExpression" && d.callee.name === "defineComponent" ? d.arguments[0] : d;
   if (options?.type !== "ObjectExpression") return true;
   return options.properties.some((p) => p.type !== "Property" || p.computed || (p.key.name ?? p.key.value) === "emits");
 }

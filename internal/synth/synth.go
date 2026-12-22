@@ -827,14 +827,15 @@ func emits(goSrc string) []string {
 	conf.Check(f.Name.Name, fset, []*ast.File{f}, &info)
 
 	isEmitter := func(e ast.Expr) bool { return info.Types[e].Type == emitter }
-	// Whether a variable is an emitter: all it is set to is. (Its type does
-	// not say: var emit func(string, ...any), then emit = vue.Emitter().)
+	// Whether a variable is an emitter: all that may be its value is. (Its
+	// type does not say: var emit func(string, ...any), then
+	// emit = vue.Emitter().)
 	set := map[types.Object]bool{}
-	assign := func(name, value ast.Expr) {
+	assign := func(name ast.Expr, isEmitter bool) {
 		if id, ok := ast.Unparen(name).(*ast.Ident); ok {
 			if o := info.ObjectOf(id); o != nil {
 				before, again := set[o]
-				set[o] = isEmitter(value) && (before || !again)
+				set[o] = isEmitter && (before || !again)
 			}
 		}
 	}
@@ -843,11 +844,22 @@ func emits(goSrc string) []string {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for i := range n.Lhs {
-				assign(n.Lhs[i], n.Rhs[min(i, len(n.Rhs)-1)])
+				assign(n.Lhs[i], isEmitter(n.Rhs[min(i, len(n.Rhs)-1)]))
 			}
 		case *ast.ValueSpec:
 			for i := range min(len(n.Names), len(n.Values)) {
-				assign(n.Names[i], n.Values[i])
+				assign(n.Names[i], isEmitter(n.Values[i]))
+			}
+		case *ast.RangeStmt:
+			assign(n.Key, false)
+			assign(n.Value, false)
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				assign(n.X, false) // set through the pointer
+			}
+		case *ast.Field: // a parameter or a result
+			for _, name := range n.Names {
+				assign(name, false)
 			}
 		case *ast.CallExpr:
 			calls = append(calls, n)
