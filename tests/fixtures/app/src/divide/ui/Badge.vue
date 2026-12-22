@@ -4,10 +4,10 @@
 
 <script setup lang="go">
 import (
-	"strconv"
+	"fmt"
 
 	"example.com/fixture/src/divide/words"
 )
 
-var Text = strconv.Itoa(words.Next()) + " " + words.ForBadge("badge")
+var Text = fmt.Sprint(words.Next(), " ", words.Badge("badge"))
 </script>

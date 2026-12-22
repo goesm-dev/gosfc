@@ -66,6 +66,7 @@ import {
   parseAstroScriptId,
   placeholderSfc,
   RUNTIME_ID,
+  scanAstro,
   scanGoModule,
 } from "./compile.js";
 import { findGoModule } from "./gomod.js";
@@ -91,7 +92,6 @@ const RUNTIME_FILES = new Map(
     [HANDLES_ID, "handles.js"],
   ].map(([id, f]) => [id, fileURLToPath(new URL("../runtime/" + f, import.meta.url))]),
 );
-const GO_KEYWORDS = new Set(["break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var"]);
 
 /**
  * The .vue file whose main module id requests, or undefined. As for
@@ -146,6 +146,8 @@ export default function gosfc(options = {}) {
   /** .go file -> .vue / .astro files, JS modules importing go: and ids of
    * client scripts of .astro files whose Go code depends on it */
   const goDependents = new Map();
+  /** environment -> the module an import of a file is, in a build (scanGoModule) */
+  const resolvers = new Map();
 
   /** .vue file -> last successful compilation, keyed by its source */
   const compiled = new Map();
@@ -169,7 +171,7 @@ export default function gosfc(options = {}) {
       const outDirs = [path.resolve(config.root, config.build.outDir)];
       const client = env === "client";
       const divide = client && config.command === "build" && !config.build.watch;
-      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, client ? { client, serverOnly: options.serverOnly } : {}), divide);
+      p = new GoProgram(mod, () => scanGoModule(config.root, mod, outDirs, { ...(client && { client, serverOnly: options.serverOnly }), resolve: resolvers.get(env) }), divide);
       programs.set(key, p);
       programIds.set(p, new Map());
     }
@@ -410,6 +412,14 @@ export default function gosfc(options = {}) {
       server = s;
     },
 
+    buildStart() {
+      if (config.command !== "build") return;
+      resolvers.set(envOf(this), async (spec, importer) => {
+        const m = await this.resolve(spec, importer);
+        return m && !m.external ? m.id : null;
+      });
+    },
+
     async resolveId(source, importer) {
       if (RUNTIME_FILES.has(source)) return source;
       if (parseAstroScriptId(source)) return source;
@@ -618,29 +628,6 @@ export default function gosfc(options = {}) {
       return mods.length ? [...ctx.modules, ...mods] : undefined;
     },
   };
-}
-
-/**
- * What Vite's dependency scanner is shown of an .astro file with Go: the
- * JavaScript imports of its Go frontmatter and the imports of its other
- * <script> elements (the scanner would read a Go script as TypeScript).
- */
-function scanAstro(code) {
-  const specs = new Set();
-  const fm = /^\s*---go[ \t]*\r?\n([\s\S]*?)^---/m.exec(code);
-  if (fm) {
-    for (const m of fm[1].matchAll(/(?:^|[\s(;])([A-Za-z_]\w*)\s+"([^"\\]+)"/g)) {
-      const p = m[2];
-      if (!GO_KEYWORDS.has(m[1]) && (/^(?:\.{0,2}\/|@)/.test(p) || p.includes(":"))) specs.add(p);
-    }
-  }
-  for (const m of code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/g)) {
-    if (/\slang\s*=\s*(["']?)go\1(?![\w-])/.test(m[1])) continue;
-    const src = /\ssrc\s*=\s*["']([^"']+)["']/.exec(m[1]);
-    if (src) specs.add(src[1]);
-    for (const i of m[2].matchAll(/\b(?:from|import)\s*\(?\s*(["'])([^"']+)\1/g)) specs.add(i[2]);
-  }
-  return [...specs].map((p) => `import ${JSON.stringify(p)};\n`).join("") + "export default {};\n";
 }
 
 export { compileAstro, compileSfc, goPrerender } from "./compile.js";

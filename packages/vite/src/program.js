@@ -24,7 +24,8 @@
 // modules of the packages for them between the entries that use each
 // declaration (emitTS). That is done once, in the first compilation: the
 // bundler reads modules while it still finds components, so what joins the
-// program later, as the scan did not see it, leaves them as they are (serve).
+// program later, as the scan did not see it, leaves them as they are (serve),
+// and is an error if they would have to be others for it (tooLate).
 
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -64,10 +65,11 @@ export class GoProgram {
     this.mod = mod;
     this.divide = divide;
     /**
-     * The divided modules of the first compilation, and its entries: the
-     * import path of each block with its Go, and the packages imported from
-     * JavaScript. Null in a program that is not divided.
-     * @type {{ parts: GoModuleOutput[], blocks: Map<string, string>, imports: string[], served: boolean } | null}
+     * The divided modules of the first compilation, the code of its whole
+     * ones by import path, and its entries: the import path of each block with
+     * its Go, and the packages imported from JavaScript. Null in a program
+     * that is not divided.
+     * @type {{ parts: GoModuleOutput[], whole: Map<string, string>, blocks: Map<string, string>, imports: string[], served: boolean } | null}
      */
     this.divided = null;
     /** @type {Map<string, GoBlock>} import path -> block */
@@ -81,15 +83,11 @@ export class GoProgram {
     /** @type {Map<string, string[]>} import path -> goFilesOf */
     this.closures = new Map();
     this.queue = Promise.resolve();
-    this.ready = scan
-      ? scan().then(
-          ({ blocks, imports }) => {
-            for (const b of blocks) if (!this.blocks.has(b.importPath)) this.blocks.set(b.importPath, b);
-            for (const [i, file] of imports) this.addImport(i, file);
-          },
-          () => {},
-        )
-      : Promise.resolve();
+    this.ready = Promise.resolve(scan?.()).then((found) => {
+      for (const b of found?.blocks ?? []) if (!this.blocks.has(b.importPath)) this.blocks.set(b.importPath, b);
+      for (const [i, file] of found?.imports ?? []) this.addImport(i, file);
+    });
+    this.ready.catch(() => {}); // thrown by what waits for it
   }
 
   /** The .go files of the last compilation, to watch. */
@@ -116,6 +114,8 @@ export class GoProgram {
     const o = await this.compile();
     const own = o.failed.get(block.importPath) ?? o.error;
     if (own) throw blockError(block, own);
+    const late = this.tooLate(block.importPath);
+    if (late) throw blockError(block, [{ message: `gosfc finds this Go too late: ${late}` }]);
     return { modules: o.modules, runtime: o.runtime, goFiles: this.goFilesOf(block.importPath) };
   }
 
@@ -137,14 +137,8 @@ export class GoProgram {
       });
       throw new Error(`gosfc: compiling go:${importPath} (imported by ${importer}) failed:\n${lines.join("\n")}`);
     }
-    if (this.divided && !this.divided.imports.includes(importPath) && !this.joined(importPath)) {
-      // The divided modules of a package only Go imports have Go's own
-      // functions, not those JavaScript can call.
-      throw new Error(
-        `gosfc: ${importer} imports go:${importPath}, which gosfc finds too late: the Go of the app is already compiled, with the go: imports of the files below Vite's root. ` +
-          `Import go:${importPath} in one of these too.`,
-      );
-    }
+    const late = this.tooLate(importPath, true);
+    if (late) throw new Error(`gosfc: ${importer} imports go:${importPath}, which gosfc finds too late: ${late}`);
     return { modules: o.modules, runtime: o.runtime, goFiles: this.goFilesOf(importPath) };
   }
 
@@ -188,6 +182,29 @@ export class GoProgram {
     const { parts, blocks } = this.divided;
     const block = this.blocks.get(importPath);
     return block ? blocks.get(importPath) !== block.go : !parts.some((m) => m.importPath === importPath);
+  }
+
+  /**
+   * Why the package importPath, a block or, with js, one that JavaScript
+   * imports, cannot join a divided program after its first compilation: the
+   * modules served would have to be others with it, such as one that keeps a
+   * method the package calls. Undefined if it can, or was there from the
+   * start.
+   * @param {string} importPath
+   * @param {boolean} [js]
+   */
+  tooLate(importPath, js) {
+    if (!this.divided) return undefined;
+    const { whole, imports } = this.divided;
+    let changed = [];
+    if (this.joined(importPath)) changed = this.outcome.modules.filter((m) => !this.joined(m.importPath) && whole.get(m.importPath) !== m.code).map((m) => m.importPath);
+    // The modules of a package only Go imports have Go's own functions, not
+    // those JavaScript can call.
+    else if (js && !imports.includes(importPath)) changed = [importPath];
+    if (!changed.length) return undefined;
+    changed.reverse(); // the packages of the app come after those they import
+    const list = changed.slice(0, 3).join(", ") + (changed.length > 3 ? ` and ${changed.length - 3} more` : "");
+    return `the Go of the app is already compiled, and ${list} would be compiled differently with it. Import it, with a path that is not computed, in a file below Vite's root.`;
   }
 
   /**
@@ -294,7 +311,7 @@ export class GoProgram {
         res.diagnostics = [{ message: "gosfc needs goesm v0.0.1-beta.5 or newer, which builds several packages as one program: go get -tool github.com/goesm-dev/goesm/cmd/goesm@latest" }];
       }
       if (res.ok) {
-        if (res.parts) this.divided = { parts: res.parts, blocks: new Map([...active].map(([p, b]) => [p, b.go])), imports, served: false };
+        if (res.parts) this.divided = { parts: res.parts, whole: new Map(res.modules.map((m) => [m.importPath, m.code])), blocks: new Map([...active].map(([p, b]) => [p, b.go])), imports, served: false };
         this.divide = false;
         const goFiles = await watchedGoFiles(res.modules, this.mod.dir);
         return done({ modules: res.modules, runtime: res.runtime, goFiles, failed, error: null });

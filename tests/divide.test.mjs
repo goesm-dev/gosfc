@@ -1,7 +1,6 @@
 // The Go packages that the pages of an app share, in a production build:
-// each page loads what it uses of them (goesm emit-ts -parts), and what
-// gosfc finds only while the app is built, such as a component outside
-// Vite's root, shares their state.
+// each page loads what it uses of them (goesm emit-ts -parts), and the
+// components outside Vite's root share their state.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -56,8 +55,20 @@ test("a build divides Go packages between the pages that use them", async (t) =>
     assert.equal(await text("one.html", ".text"), "1 one one is what page one says");
     assert.equal(await text("one.html", ".badge"), "2 BADGE");
     assert.equal(await text("two.html", ".text"), "1 two is what page two says");
+    assert.equal(await text("two.html", ".level"), "level 2");
     assert.deepEqual(errors, []);
   });
+});
+
+test("the scan of a build follows the imports out of the root", async () => {
+  const resolve = async (spec, importer) => {
+    if (spec === "vue") throw new Error("not found");
+    return path.resolve(path.dirname(importer), spec) + "?v=1";
+  };
+  const scan = async (opts) => (await scanGoModule(root, findGoModule(root), [], opts)).blocks.map((b) => path.basename(b.filename)).sort();
+  assert.deepEqual(await scan({ client: true }), ["One.vue", "Two.vue"]);
+  assert.deepEqual(await scan({ resolve }), ["Badge.vue", "Level.vue", "One.vue", "Two.vue"]);
+  assert.deepEqual(await scan({ client: true, resolve, serverOnly: (f) => path.basename(f) === "two.js" }), ["Badge.vue", "One.vue", "Two.vue"]);
 });
 
 test("what joins a divided program later leaves its modules as they are", { skip }, async () => {
@@ -81,6 +92,11 @@ test("what joins a divided program later leaves its modules as they are", { skip
   assert.ok(all.every((m) => m.pure && m.importPath.endsWith("$all")));
   const exported = all.find((m) => m.importPath === words + "$all").code;
   assert.equal(exported, ofWords.map((p) => `export * from "./${path.posix.basename(p)}.ts";\n`).join(""));
+
+  // What it calls is not in the modules of the first compilation: only fmt
+  // calls the method, and nothing printed the type.
+  const late = { ...one, go: one.go.replace("words.ForOne()", "fmt.Sprint(words.Late(1))").replace('"strconv"', '"fmt"\n\t"strconv"') };
+  await assert.rejects(program.lowerBlock(late), /gosfc finds this Go too late: .* already compiled, and .*\/divide\/words/);
 
   // JavaScript imports a package that only Go did.
   await assert.rejects(program.lowerImport(words, "/late.js"), /^Error: gosfc: \/late\.js imports go:example\.com\/fixture\/src\/divide\/words, /);
