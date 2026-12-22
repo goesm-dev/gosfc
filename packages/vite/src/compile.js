@@ -639,10 +639,13 @@ function frontmatterEnd(code) {
   return c ? c.index + 3 : 0;
 }
 
+/** A <script> element of an .astro file: its attributes and its content. */
+const SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/g;
+
 /** The <script lang="go"> elements after offset from, outside HTML comments. */
 function goScripts(code, from) {
   const comments = [...code.matchAll(/<!--[\s\S]*?-->/g)].map((m) => [m.index, m.index + m[0].length]);
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/g;
+  const re = new RegExp(SCRIPT_RE);
   re.lastIndex = from;
   const langRE = /\slang\s*=\s*(["']?)go\1(?![\w-])/;
   const out = [];
@@ -870,7 +873,7 @@ export function scanAstro(code) {
       if (!GO_KEYWORDS.has(m[1]) && (/^(?:\.{0,2}\/|@)/.test(p) || p.includes(":"))) specs.add(p);
     }
   }
-  for (const m of code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/g)) {
+  for (const m of code.matchAll(SCRIPT_RE)) {
     if (/\slang\s*=\s*(["']?)go\1(?![\w-])/.test(m[1])) continue;
     const src = /\ssrc\s*=\s*["']([^"']+)["']/.exec(m[1]);
     if (src) specs.add(src[1]);
@@ -887,14 +890,16 @@ export function scanAstro(code) {
  * ones, node_modules, build output (outDirs, and caches marked with
  * CACHEDIR.TAG, such as Cargo's target).
  *
- * With opts.client, only the Go that can run in the browser: not the
+ * With opts.env "client", only the Go that can run in the browser: not the
  * frontmatter of .astro files (a Go one, or the go: imports of a TypeScript
- * one), nor the go: imports of the files opts.serverOnly names. With
- * opts.resolve, also the Go of the files outside root that the app imports.
+ * one), nor the go: imports of the files opts.serverOnly names. With "server",
+ * not that of the <script> elements of .astro files. With opts.resolve, also
+ * the Go of the files outside root that the app imports. opts.entries are
+ * files of the app that are in the directories skipped.
  * @param {string} root
  * @param {import("./gomod.js").GoModule} mod
  * @param {string[]} outDirs
- * @param {{ client?: boolean, serverOnly?: (file: string) => boolean, resolve?: (spec: string, importer: string) => Promise<string | null> }} [opts]
+ * @param {{ env?: "client" | "server", serverOnly?: (file: string) => boolean, resolve?: (spec: string, importer: string) => Promise<string | null>, entries?: string[] }} [opts]
  * @returns {Promise<{ blocks: GoBlock[], imports: [string, string][] }>}
  */
 export async function scanGoModule(root, mod, outDirs, opts = {}) {
@@ -917,7 +922,10 @@ export async function scanGoModule(root, mod, outDirs, opts = {}) {
     }
   };
   walk(root);
-  if (opts.resolve) await followImports(files, root, opts);
+  const client = opts.env === "client";
+  const server = opts.env === "server";
+  files.push(...(opts.entries ?? []).filter((f) => !files.includes(f)));
+  if (opts.resolve) await followImports(files, root, { client, serverOnly: opts.serverOnly, resolve: opts.resolve });
 
   const inputs = [];
   /** @type {[string, string][]} */
@@ -940,14 +948,18 @@ export async function scanGoModule(root, mod, outDirs, opts = {}) {
       }
       if (file.endsWith(".astro") && mayHaveGoAstro(code)) {
         const fm = goFrontmatter(code, file, root);
-        if (fm && !opts.client) inputs.push(frontmatterBlock(code, file, fm, root));
-        goScripts(code, fm ? fm.end : frontmatterEnd(code)).forEach((sc, i) => inputs.push(scriptBlock(code, file, sc, i, root)));
+        if (fm && !client) inputs.push(frontmatterBlock(code, file, fm, root));
+        if (!server) goScripts(code, fm ? fm.end : frontmatterEnd(code)).forEach((sc, i) => inputs.push(scriptBlock(code, file, sc, i, root)));
       }
     } catch {
       continue;
     }
-    if (opts.client && opts.serverOnly?.(file)) continue;
-    const js = opts.client && file.endsWith(".astro") ? code.slice(frontmatterEnd(code)) : code;
+    if (client && opts.serverOnly?.(file)) continue;
+    let js = code;
+    if (file.endsWith(".astro") && opts.env) {
+      const end = frontmatterEnd(code);
+      js = client ? code.slice(end) : code.slice(0, end) + code.slice(end).replace(SCRIPT_RE, "");
+    }
     for (const i of goImports(js)) imports.push([i, file]);
   }
 

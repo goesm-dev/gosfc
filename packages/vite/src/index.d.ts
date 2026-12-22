@@ -15,6 +15,12 @@ export interface GosfcOptions {
    * without its go: imports.
    */
   serverOnly?: (file: string) => boolean;
+  /**
+   * Files of the app that are in a hidden directory of Vite's root, such as
+   * the modules an integration generates: their Go is in the program from
+   * the start.
+   */
+  entries?: () => string[];
 }
 
 /** Compiles <script setup lang="go"> in .vue files and Go in .astro files through goesm. */
