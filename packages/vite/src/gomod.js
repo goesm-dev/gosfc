@@ -5,7 +5,7 @@
 // can run the go command there; the go command does everything else.
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -91,15 +91,56 @@ export function readOnlyGoDirs(moduleDir) {
 }
 
 /**
+ * A string that changes when one of files does, the files Go packages are
+ * compiled from, or when a file joins or leaves a package: a .go file in its
+ * directory, or any file in the directories of the files it embeds.
+ * @param {string[]} files
+ */
+export function goStamp(files) {
+  const out = files.map((f) => {
+    const s = statSync(f, { throwIfNoEntry: false });
+    return s ? `${s.mtimeMs}:${s.size}` : "";
+  });
+  const packages = new Set(files.filter((f) => f.endsWith(".go")).map((f) => path.dirname(f)));
+  for (const dir of packages) out.push(goFilesIn(dir).join());
+  const embedded = new Set();
+  for (const f of files) {
+    if (/\.go$|[\\/]go\.(?:mod|sum)$/.test(f)) continue;
+    // Up to the directory of the package.
+    for (let dir = f; !packages.has(dir) && dir !== path.dirname(dir); ) {
+      dir = path.dirname(dir);
+      embedded.add(dir);
+    }
+  }
+  for (const dir of embedded) out.push(filesOf(dir).join());
+  return out.join("\0");
+}
+
+/** The names in dir without those of Go tests and of files the go command ignores; none when it cannot be read. */
+function filesOf(dir) {
+  try {
+    return readdirSync(dir).filter((f) => !/^[._]|_test\.go$/.test(f));
+  } catch {
+    return [];
+  }
+}
+
+/** The .go files of the package in dir. */
+export const goFilesIn = (dir) =>
+  filesOf(dir)
+    .filter((f) => f.endsWith(".go"))
+    .map((f) => path.join(dir, f));
+
+/**
  * Runs a command and collects its output.
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ cwd: string, input?: string }} opts
+ * @param {{ cwd: string, input?: string, env?: NodeJS.ProcessEnv }} opts env: added to the environment
  * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
  */
 export function run(cmd, args, opts) {
   return new Promise((resolve, reject) => {
-    const child = execFile(cmd, args, { cwd: opts.cwd, maxBuffer: 256 << 20 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { cwd: opts.cwd, env: { ...process.env, ...opts.env }, maxBuffer: 256 << 20 }, (err, stdout, stderr) => {
       if (err && typeof err.code !== "number") {
         reject(err);
         return;

@@ -21,7 +21,7 @@
 //                           a module that runs the lowered block in the browser
 //                           (compileAstroScript)
 
-import { compileTemplate, parse } from "@vue/compiler-sfc";
+import { babelParse, compileTemplate, parse, walkIdentifiers } from "@vue/compiler-sfc";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -98,6 +98,11 @@ export async function compileSfc(code, filename, opts) {
   const tagOffset = code.lastIndexOf("<script", block.loc.start.offset);
   const vb = vueBlock(code, filename, descriptor, opts.root);
   const { importPath, synth, res, goFiles } = await compileGoBlock({ ...vb, lower: opts.lower });
+  const hidden = hiddenByGlobals(vb.scope, synth);
+  if (hidden.length) {
+    const message = (name) => `${name} is also a JavaScript global, which a Vue template reads instead of a name of the block; rename it`;
+    throw new GosfcError(hidden.map((b) => withFrame({ file: filename, line: b.line, column: b.column, message: message(b.name) }, code)), opts.root);
+  }
   const unknown = await undeclaredReads(vb.scope, synth, descriptor);
   if (unknown.length) {
     throw new GosfcError(
@@ -143,7 +148,7 @@ export async function compileSfc(code, filename, opts) {
   const hash = createHash("sha256");
   for (const m of res.modules) if (m.importPath === importPath) hash.update(m.code);
   const version = JSON.stringify(hash.digest("hex").slice(0, 16));
-  const useGo = `__gosfc_useGo(__gosfc_setup, ${version}, ${vb.scope?.traits ?? CALLS_IN_PATCH | PASSES_ON}`;
+  const useGo = `__gosfc_useGo(__gosfc_setup, ${version}, ${vb.scope?.passesOn ?? true}`;
   const glue = synth.props
     ? [
         "",
@@ -476,7 +481,7 @@ export function templateNames(descriptor, filename) {
  * globals Vue allows (Math, Date, ...) are not read from the context.
  * @param {import("@vue/compiler-sfc").SFCDescriptor} descriptor
  * @param {string} filename
- * @returns {{ names: string[], reads: { name: string, offset: number }[], traits: number } | null}
+ * @returns {{ names: string[], reads: { name: string, offset: number }[], passesOn: boolean, code: string } | null} code: the compiled template
  */
 export function templateScope(descriptor, filename) {
   const t = descriptor.template;
@@ -523,59 +528,58 @@ export function templateScope(descriptor, filename) {
   return {
     names: [...names].sort(),
     reads: [...reads].sort((a, b) => a[0] - b[0]).map(([offset, name]) => ({ name, offset })),
-    traits: templateTraits(r.ast),
+    passesOn: passesValues(r.ast),
+    code: r.code,
   };
 }
 
-// What the bridge needs to know of a template (useGo in runtime/bridge.js),
-// so that the components without it, which are most of a screen, do less:
-// whether it may call a Go function while Vue patches the page, and whether
-// it gives a component or a directive values.
-const CALLS_IN_PATCH = 1;
-const PASSES_ON = 2;
+/**
+ * The bindings that are named like a global Vue allows in templates (Date,
+ * Number, Map, ...) and that the template reads by that name: Vue takes the
+ * global.
+ * @param {ReturnType<typeof templateScope>} scope
+ * @param {SynthOutput} synth
+ */
+function hiddenByGlobals(scope, synth) {
+  const named = (synth.bindings ?? []).filter((b) => TEMPLATE_GLOBALS.has(b.name) && scope?.code.includes(b.name));
+  if (!named.length) return [];
+  const read = new Set();
+  walkIdentifiers(babelParse(scope.code, { sourceType: "module" }).program, (node, _parent, _stack, isReference, isLocal) => {
+    if (isReference && !isLocal) read.add(node.name);
+  });
+  return named.filter((b) => read.has(b.name));
+}
+
+// The globals Vue allows in templates (isGloballyAllowed of @vue/shared).
+const TEMPLATE_GLOBALS = new Set([
+  "Array", "BigInt", "Boolean", "Date", "Error", "Infinity", "Intl", "JSON", "Map", "Math", "NaN", "Number", "Object",
+  "RegExp", "Set", "String", "Symbol", "console", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+  "isFinite", "isNaN", "parseFloat", "parseInt", "undefined",
+]);
 
 // The directives Vue compiles into the render function.
 const BUILT_IN = new Set(["bind", "cloak", "else", "else-if", "for", "html", "if", "is", "memo", "model", "on", "once", "pre", "show", "slot", "text"]);
 
-/** @param {any} ast the root of a compiled template */
-function templateTraits(ast) {
-  let traits = 0;
+/**
+ * Whether a template gives values to a component, to the content of its own
+ * <slot> or to a directive, which compare them with those of the render
+ * before. The bridge then keeps what Go functions returned to it (useGo in
+ * runtime/bridge.js); most components of a screen do not need that.
+ * @param {any} ast the root of a compiled template
+ */
+function passesValues(ast) {
   const seen = new Set();
-  const visit = (n) => {
-    if (!n || typeof n !== "object" || seen.has(n)) return;
+  const passes = (n) => {
+    if (!n || typeof n !== "object" || seen.has(n)) return false;
     seen.add(n);
     if (n.type === 1) {
-      const component = n.tagType === 1;
-      for (const p of n.props) {
-        if (p.type !== 7) continue;
-        if (!BUILT_IN.has(p.name)) traits |= CALLS_IN_PATCH | PASSES_ON; // a directive's hooks
-        // What a component calls while it is patched: a listener (a
-        // transition's hook), a function given as a prop.
-        if (component && p.name !== "slot") {
-          traits |= PASSES_ON;
-          if (p.name !== "bind" || !p.exp || passesFunction(p.exp)) traits |= CALLS_IN_PATCH;
-        }
-        if (p.name === "slot") traits |= PASSES_ON;
-        // A function ref, and what an object or a computed name may hold;
-        // the hooks of a vnode (@vue:mounted).
-        if ((p.name === "bind" || p.name === "on") && (!p.arg || !p.arg.isStatic || p.arg.content === "ref" || /^(?:vue:|vnode)/i.test(p.arg.content))) traits |= CALLS_IN_PATCH | PASSES_ON;
-      }
-      if (n.tagType === 2) traits |= PASSES_ON; // <slot>, whose props go to the parent's content
+      const given = n.props.filter((p) => p.type === 7);
+      if (n.tagType !== 0 && given.length > 0) return true;
+      if (given.some((p) => !BUILT_IN.has(p.name))) return true;
     }
-    for (const k of ["children", "branches"]) if (Array.isArray(n[k])) n[k].forEach(visit);
+    return ["children", "branches"].some((k) => Array.isArray(n[k]) && n[k].some(passes));
   };
-  visit(ast);
-  return traits;
-}
-
-/**
- * Whether a compiled expression may hold a function that calls Go: a name of
- * the component that it passes on without calling it, or a function written in
- * the expression, also as a method of an object.
- */
-function passesFunction(exp) {
-  const text = (e) => (typeof e === "string" ? e : typeof e === "symbol" ? " " : typeof e.content === "string" ? e.content : (e.children ?? []).map(text).join(""));
-  return /_ctx\.[\p{L}_$][\p{L}\p{N}_$]*(?!\s*\()(?![\p{L}\p{N}_$])|=>|\bfunction\b|\)\s*\{/u.test(text(exp));
+  return passes(ast);
 }
 
 // _ctx.x, or the handler @click="x" of an element: _ctx.x && _ctx.x(...args).
@@ -828,7 +832,21 @@ const importSpecs = (code) => [...code.matchAll(IMPORT_TOKENS)].flatMap((m) => m
  * @param {string} code
  * @returns {string[]}
  */
-export const goImports = (code) => importSpecs(code).flatMap((s) => (s.startsWith("go:") ? s.slice(3) : []));
+export const goImports = (code) => (GO_IMPORT.test(code) ? importSpecs(code).flatMap((s) => (s.startsWith("go:") ? s.slice(3) : [])) : []);
+const GO_IMPORT = /["']go:/; // quick test
+
+/**
+ * The import paths the TypeScript and JavaScript <script> blocks of a .vue
+ * file import with go: specifiers.
+ * @param {string} code
+ * @param {string} filename
+ * @returns {string[]}
+ */
+export function vueGoImports(code, filename) {
+  if (!GO_IMPORT.test(code)) return [];
+  const { script, scriptSetup } = parse(code, { filename, sourceMap: false }).descriptor;
+  return [script, scriptSetup].flatMap((s) => (s && s.lang !== "go" ? goImports(s.content) : []));
+}
 
 const SCANNED = /\.(?:vue|astro|[cm]?[jt]sx?)$/;
 
@@ -949,6 +967,7 @@ export async function scanGoModule(root, mod, outDirs, opts = {}) {
     }
     try {
       if (file.endsWith(".vue")) {
+        for (const i of vueGoImports(code, file)) imports.push([i, file]);
         if (!mayHaveGoSetup(code)) continue;
         const { descriptor, errors } = parse(code, { filename: file, sourceMap: false });
         if (!errors.length && descriptor.scriptSetup?.lang === "go") inputs.push(vueBlock(code, file, descriptor, root));

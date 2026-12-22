@@ -129,38 +129,26 @@ _ = taken
   for (const name of ["n", "Shown", "Taken"]) assert.ok(r.code.includes(`const ${name} = __gosfc.binding("${name}");`), name);
 });
 
-test("the glue tells the bridge what the template does with Go", async () => {
-  // 1: it may call Go functions while Vue patches the page; 2: it gives
-  // components or directives values.
+test("the glue tells the bridge whether the template passes values on", async () => {
   const { parse } = await import("vue/compiler-sfc");
-  const traits = (template) => {
+  const passesOn = (template) => {
     const { descriptor } = parse(`<template>${template}</template>`);
-    return templateScope(descriptor, "/app/Traits.vue").traits;
+    return templateScope(descriptor, "/app/Traits.vue").passesOn;
   };
   for (const [want, template] of [
-    [0, `<p :class="Class()" @click="Click">{{ Text() }}</p>`],
-    [0, `<p v-for="x in xs" v-show="x" :key="x"><input v-model="name"></p>`],
-    [0, `<p ref="el"><Icon name="a" /></p>`],
-    [2, `<Icon :name="Name()" />`],
-    [2, `<Icon v-if="ok" :name="Name('x') + (1)" /><Icon v-else v-for="i in n" :name="i" />`],
-    [2, `<Card><template #title="{ x }">{{ x }}</template></Card>`],
-    [2, `<slot :item="Item()" />`],
-    [3, `<Icon :check="Check" />`],
-    [3, `<Icon v-if="ok" :check="{ f: acct.Check }" />`],
-    [3, `<Icon :check="(el) => Check(el)" />`],
-    [3, `<Icon :check="function (el) { Check(el) }" />`],
-    [3, `<Icon :hooks="{ check(el) { Check(el) } }" />`],
-    [3, `<Icon @load="Load" />`],
-    [3, `<Field v-model="name" />`],
-    [3, `<Transition @enter="Enter"><p v-if="ok" /></Transition>`],
-    [3, `<p :ref="(el) => Set(el)" />`],
-    [3, `<div><p v-if="a" /><p v-else :ref="Set" /></div>`],
-    [3, `<p v-bind="attrs" />`],
-    [3, `<p :[name]="x" />`],
-    [3, `<p v-focus="Focus" />`],
-    [3, `<p @vue:mounted="Mounted" />`],
+    [false, `<p :class="Class()" @click="Click">{{ Text() }}</p>`],
+    [false, `<p v-for="x in xs" v-show="x" :key="x"><input v-model="name"></p>`],
+    [false, `<p :ref="(el) => Set(el)"><Icon name="a" /><slot name="b" /></p>`],
+    [true, `<Icon :name="Name()" />`],
+    [true, `<Icon v-if="ok" /><p v-else><Icon v-for="i in n" :name="i" /></p>`],
+    [true, `<Card><template #title="{ x }"><Icon :name="x" /></template></Card>`],
+    [true, `<Card v-slot="{ x }">{{ x }}</Card>`],
+    [true, `<Icon @load="Load" />`],
+    [true, `<Field v-model="name" />`],
+    [true, `<slot :item="Item()" />`],
+    [true, `<p v-focus="Focus()" />`],
   ]) {
-    assert.equal(traits(template), want, template);
+    assert.equal(passesOn(template), want, template);
   }
 });
 
@@ -189,7 +177,7 @@ _ = cart.Total(nil)
 `;
   const file = component("TmpNoBindings.vue", source);
   const r = await compileSfc(source, file, { root: app });
-  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", 0\);/);
+  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", false\);/);
   assert.doesNotMatch(r.code, /__gosfc\.binding/);
 });
 
@@ -288,6 +276,28 @@ test("gosfc-level errors: JS reserved words, <script lang=go>", async () => {
   const plain = `<script lang="go">\nx := 1\n</script>\n`;
   e = await compileError(component("TmpPlain.vue", plain), plain);
   assert.match(e.message, /<script lang="go"> is not supported/);
+});
+
+test("a Go name the template reads that is a JavaScript global is an error at its declaration", async () => {
+  // Vue leaves a global it allows as it is, whatever the block declares.
+  const source = `<template>
+  <p :title="Date('x')">Map {{ Number }} {{ Math.max(1, 2) }} {{ { Set: 1 }.Set }}</p>
+  <p v-for="String in ['a']" :key="String">{{ String }}</p>
+</template>
+
+<script setup lang="go">
+func Date(s string) string { return s }
+
+Number := 1
+Map, Set, String := 1, 2, 3
+</script>
+`;
+  const e = await compileError(component("TmpGlobals.vue", source), source);
+  const lines = e.message.split("\n").filter((l) => l.startsWith("src/"));
+  assert.deepEqual(
+    lines.map((l) => l.slice(0, l.indexOf(" is also a JavaScript global"))),
+    ["src/TmpGlobals.vue:7:6: Date", "src/TmpGlobals.vue:9:1: Number"],
+  );
 });
 
 test("a name the template reads that nothing declares is an error at its template position", async () => {

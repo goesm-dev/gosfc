@@ -78,22 +78,19 @@ export function propOptions(props, defaults = {}) {
   return out;
 }
 
-/** What a component's template does with Go, told at compile time (compile.js). */
-export const CALLS_IN_PATCH = 1; // it may call Go functions while Vue patches the page
-export const PASSES_ON = 2; // it gives components or directives values, which they compare by identity
-
 /** The Go side of a component instance. */
 class Bridge {
   /**
    * @param {import("vue").ComponentInternalInstance} instance
-   * @param {number} traits
+   * @param {boolean} passesOn
    */
-  constructor(instance, traits) {
+  constructor(instance, passesOn) {
     this.instance = instance;
-    this.traits = traits;
+    this.passesOn = passesOn;
     // Go state may have changed whenever this has.
     this.version = shallowRef(0);
     this.patching = false;
+    this.guarded = false; // whether patching is kept
     /** @type {(name: string) => any} */
     this.lookup = null;
     /** @type {((...args: any[]) => any)[]} The functions called so far, by their index in the glue. */
@@ -132,10 +129,22 @@ class Bridge {
    * is mounted, and later from the hook before it updates to the hook after
    * (or, should that not run because the render failed, to the end of the
    * task: Vue patches synchronously, and event handlers run in tasks of
-   * their own).
+   * their own). Most components never call Go but to render, so the hooks are
+   * registered by the first call from elsewhere. Should that be in a patch,
+   * the component renders once more, now with the hooks.
    */
   changed() {
-    if (this.instance.isMounted && !this.patching && !getCurrentInstance()) this.version.value++;
+    const { instance } = this;
+    if (!instance.isMounted || this.patching || getCurrentInstance()) return;
+    if (!this.guarded) {
+      this.guarded = true;
+      onBeforeUpdate(() => {
+        this.patching = true;
+        queueMicrotask(() => (this.patching = false));
+      }, instance);
+      onUpdated(() => (this.patching = false), instance);
+    }
+    this.version.value++;
   }
 
   /**
@@ -152,7 +161,7 @@ class Bridge {
     if (r === null || typeof r !== "object" || r instanceof Promise) return r;
     // What a child component or a directive receives is compared with what
     // it received before.
-    if (!(this.traits & PASSES_ON) || !getCurrentInstance()) return show(r, this);
+    if (!this.passesOn || !getCurrentInstance()) return show(r, this);
     if (args.length === 0) {
       const results = (this.results ??= []);
       return (results[i] = show(r, this, results[i]));
@@ -289,31 +298,23 @@ function setField(o, f, v) {
  * @param {(props?: any) => (name: string) => unknown} setup
  * @param {string} _version hash of the lowered Go code; only there so that
  *   the generated script changes when the Go code does (HMR)
- * @param {number} traits what the template does (CALLS_IN_PATCH, PASSES_ON)
+ * @param {boolean} passesOn whether the template gives components or
+ *   directives values, which they compare by identity (compile.js)
  * @param {() => Record<string, unknown>} [props] zero value of the block's Props
  * @param {Record<string, unknown>} [declared] the Vue props the Props fields are declared as
  */
-export function useGo(setup, _version, traits, props, declared) {
+export function useGo(setup, _version, passesOn, props, declared) {
   const instance = getCurrentInstance();
-  const bridge = new Bridge(instance, traits);
+  const bridge = new Bridge(instance, passesOn);
   instance.gosfc = bridge; // for vue.Expose
   if (props) {
     // Read by the vue package's watchers and computeds made during setup.
     instance.gosfcProps = bridge;
     bridge.lookup = setup(bridge.startProps(fieldsOf.get(props), declared));
+    onBeforeUpdate(() => bridge.syncProps());
   } else {
     bridge.lookup = setup();
   }
-  if (props || traits & CALLS_IN_PATCH) {
-    onBeforeUpdate(() => {
-      if (props) bridge.syncProps();
-      if (traits & CALLS_IN_PATCH) {
-        bridge.patching = true;
-        queueMicrotask(() => (bridge.patching = false));
-      }
-    });
-  }
-  if (traits & CALLS_IN_PATCH) onUpdated(() => (bridge.patching = false));
   return bridge;
 }
 

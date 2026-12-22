@@ -154,10 +154,23 @@ test("//goesm:import: a functional component keeps its props in the template of 
 
 test("go: imports from JavaScript compile the package in the importer's Go module", async (t) => {
   t.after(restoreAll);
+  // Also from the TypeScript of a .vue file.
+  const component = src("TmpSum.vue");
+  writeFileSync(component, `<template><p>{{ sum }}</p></template>
+
+<script setup lang="ts">
+import { Total } from "go:example.com/fixture/src/cart/pkg";
+
+const sum = Total([{ Price: 100, Quantity: 2 }]);
+</script>
+`);
+  t.after(() => rmSync(component));
   const server = await createServer({ root, configFile: false, logLevel: "silent", plugins: plugins(), appType: "custom", server: { middlewareMode: true, hmr: false } });
   t.after(() => server.close());
   let mod = await server.ssrLoadModule("/src/total.js");
   assert.equal(mod.total([[100, 2], [50, 1]]), 250);
+  const sum = async (load) => renderToString(createSSRApp((await load).default));
+  assert.match(await sum(server.ssrLoadModule("/src/TmpSum.vue")), /<p>200<\/p>/);
 
   edit(src("cart/pkg/price.go"), "item.Price * item.Quantity", "item.Price * item.Quantity * 2");
   let got;
@@ -167,6 +180,7 @@ test("go: imports from JavaScript compile the package in the importer's Go modul
     got = mod.total([[100, 2], [50, 1]]);
   }
   assert.equal(got, 500);
+  assert.match(await sum(server.ssrLoadModule("/src/TmpSum.vue")), /<p>400<\/p>/);
   await restoreAll();
 
   // Production: the package is bundled like any other module.
@@ -178,10 +192,11 @@ test("go: imports from JavaScript compile the package in the importer's Go modul
     configFile: false,
     logLevel: "silent",
     plugins: plugins(),
-    build: { outDir, ssr: true, rollupOptions: { input: src("total.js") } },
+    build: { outDir, ssr: true, rollupOptions: { input: [src("total.js"), component] } },
   });
   const built = await import(pathToFileURL(path.join(outDir, "total.js")).href);
   assert.equal(built.total([[100, 2], [50, 1]]), 250);
+  assert.match(await sum(import(pathToFileURL(path.join(outDir, "TmpSum.js")).href)), /<p>200<\/p>/);
 });
 
 test("the Go of a Go module is one program: go: imports share a package and its state", async (t) => {
