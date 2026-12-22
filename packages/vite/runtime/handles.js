@@ -32,11 +32,18 @@ const VIEW = Symbol("gosfc handle");
 /**
  * A value from Go for the template: a function calls Go with the handles of
  * its view arguments and shows its result; other values are shown.
+ *
+ * A function with properties of its own is a JavaScript function that Go
+ * holds in a js.Value, and is the same function in the template: an Astro
+ * component (isAstroComponentFactory) or a Vue functional component (props,
+ * emits) is known by its properties, which a function calling it would not
+ * have. (The functions goesm makes of Go functions have none.)
  * @param {unknown} x
  * @param {() => void} [changed] reported after each call of a Go function
  */
 export function toTemplate(x, changed) {
   if (typeof x !== "function") return show(x, changed, new Map());
+  if (Object.keys(x).length) return x;
   const f = fromGo((...args) => x(...args.map(unview)), changed);
   return (...args) => {
     const r = f(...args);

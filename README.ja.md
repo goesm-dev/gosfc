@@ -198,7 +198,7 @@ func Yen(n int) string {
 * `type Props struct {...}` を宣言すると `Astro.props` を受け取れます。フィールド名と props の名前の対応は `.vue` の Go ブロックと同じで、フィールド `Label` は `label` から読みます。
 * テンプレートに渡る値は JavaScript 向けに変換されます。文字列は JavaScript の文字列、スライスは配列、struct はオブジェクトになります。テンプレートから Go の関数を呼ぶこともできます。
 * チャネルや `time.Sleep` などで Go のコードがブロックする場合、フロントマターはその完了を待ちます。
-* JavaScript のモジュールの名前付きエクスポートは、Vue コンポーネントと同じく goesm の [`//goesm:import`](https://github.com/goesm-dev/goesm/blob/main/docs/js-imports.ja.md) で取り込みます。`func getCollection(name string) (js.Value, error)` の前に `//goesm:import "astro:content" getCollection await` と書きます。値なら `var` の前に書きます。
+* JavaScript のモジュールの名前付きエクスポートは、Vue コンポーネントと同じく goesm の [`//goesm:import`](https://github.com/goesm-dev/goesm/blob/main/docs/js-imports.ja.md) で取り込みます。`func getCollection(name string) (js.Value, error)` の前に `//goesm:import "astro:content" getCollection await` と書きます。値やコンポーネントなら `var` の前に書きます。`//goesm:import "astro:transitions" ClientRouter` と `var ClientRouter js.Value` を書けば、テンプレートで `<ClientRouter />` を使えます。
 * `Astro` は Astro のグローバルで、パッケージ `github.com/goesm-dev/gosfc/astro` の `astro.Context` です。グローバルの `js.Value` に、型付きのアクセサー `Param("slug")`、`Params()`、`URL()`（`*url.URL`）、`Site()`、`Props()`、`Request()`、`Locals()`、`Cookies()` が付いています。`Astro.Respond(Astro.Redirect("/login", 302))` と書くと、`return Astro.redirect(...)` と同じく、ページはテンプレートの代わりにその Response を返します（フロントマターは最後まで実行されます）。
 * ページのエクスポートは Go の名前で宣言します。`func GetStaticPaths() []astro.StaticPath` は `getStaticPaths` です。これはパッケージレベルで宣言されます（Astro はレンダリングの外で呼ぶので、フロントマターの変数は見えません）。`astro.StaticPath` にはルートの `Params` とページの `Props` を入れ、`Props` は `type Props struct` で読みます。`const Prerender = false` と `const Partial = true` は `prerender` と `partial` で、値はリテラルの `true` か `false` です。
 
