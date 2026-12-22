@@ -788,8 +788,10 @@ func blankLine(src string) bool {
 // constant strings in the calls of what vue.Emitter() returns, or of a
 // variable set to it (emit := vue.Emitter(), then emit("picked", ...)),
 // wherever in the block they are. goSrc is the synthetic file. An emitter is
-// not followed through parameters and results. The result is nil when the
-// block does not call vue.Emitter().
+// not followed through parameters and results, nor is a variable that is also
+// set to something else: Vue warns in development of an event that is missing
+// here, but not of one that is wrong. The result is nil when the block does
+// not call vue.Emitter().
 //
 // Which emit and which constant a name means follows from Go's scopes, so
 // go/types resolves the file, without its imports: what their packages
@@ -825,13 +827,14 @@ func emits(goSrc string) []string {
 	conf.Check(f.Name.Name, fset, []*ast.File{f}, &info)
 
 	isEmitter := func(e ast.Expr) bool { return info.Types[e].Type == emitter }
-	// The variables of another type that are set to an emitter
-	// (var emit func(string, ...any), then emit = vue.Emitter()).
+	// Whether a variable is an emitter: all it is set to is. (Its type does
+	// not say: var emit func(string, ...any), then emit = vue.Emitter().)
 	set := map[types.Object]bool{}
 	assign := func(name, value ast.Expr) {
-		if id, ok := ast.Unparen(name).(*ast.Ident); ok && isEmitter(value) {
+		if id, ok := ast.Unparen(name).(*ast.Ident); ok {
 			if o := info.ObjectOf(id); o != nil {
-				set[o] = true
+				before, again := set[o]
+				set[o] = isEmitter(value) && (before || !again)
 			}
 		}
 	}
@@ -839,16 +842,12 @@ func emits(goSrc string) []string {
 	for n := range ast.Preorder(f) {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			if len(n.Lhs) == len(n.Rhs) {
-				for i := range n.Lhs {
-					assign(n.Lhs[i], n.Rhs[i])
-				}
+			for i := range n.Lhs {
+				assign(n.Lhs[i], n.Rhs[min(i, len(n.Rhs)-1)])
 			}
 		case *ast.ValueSpec:
-			if len(n.Names) == len(n.Values) {
-				for i := range n.Names {
-					assign(n.Names[i], n.Values[i])
-				}
+			for i := range min(len(n.Names), len(n.Values)) {
+				assign(n.Names[i], n.Values[i])
 			}
 		case *ast.CallExpr:
 			calls = append(calls, n)
@@ -859,8 +858,11 @@ func emits(goSrc string) []string {
 		if isEmitter(c) && events == nil {
 			events = []string{}
 		}
-		id, _ := ast.Unparen(c.Fun).(*ast.Ident)
-		if len(c.Args) == 0 || !isEmitter(c.Fun) && (id == nil || !set[info.Uses[id]]) {
+		emits := isEmitter(c.Fun)
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok {
+			emits = set[info.Uses[id]]
+		}
+		if !emits || len(c.Args) == 0 {
 			continue
 		}
 		if v := info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String && !slices.Contains(events, constant.StringVal(v)) {

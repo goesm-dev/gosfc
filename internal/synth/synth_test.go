@@ -412,6 +412,25 @@ func Send() {
 later = vue.Emitter()
 later("later")
 `, []string{"changed", "sent", "later"}},
+		// A variable that is not always an emitter.
+		{`
+import "github.com/goesm-dev/gosfc/vue"
+
+emit := vue.Emitter()
+send := vue.Emitter()
+alias := send
+done, ok := quiet()
+
+func Mute() {
+	emit("changed")
+	emit = func(string, ...any) {}
+	emit("click")
+	alias("sent")
+	done("done")
+}
+
+done = vue.Emitter()
+`, []string{"sent"}},
 		// An emitter, and no event known by name.
 		{`
 import "github.com/goesm-dev/gosfc/vue"
