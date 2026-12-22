@@ -30,6 +30,15 @@ import { fromGo } from "gosfc:convert.js";
 const VIEW = Symbol("gosfc handle");
 
 /**
+ * Whether Vue leaves x as it is: a component's public instance or what it
+ * exposes (the value of a template ref), or an object marked raw. Its proxy
+ * looks like a plain object, whose keys lead to Vue's internals of the
+ * component in a build.
+ * @param {object} x
+ */
+const isRaw = (x) => x.__v_skip === true;
+
+/**
  * A value from Go for the template: a function calls Go with the handles of
  * its view arguments and shows its result; other values are shown.
  *
@@ -72,7 +81,7 @@ function unviewIn(x, done) {
   if (h) return h;
   if (!Array.isArray(x)) {
     const proto = Object.getPrototypeOf(x);
-    if (proto !== Object.prototype && proto !== null) return x;
+    if ((proto !== Object.prototype && proto !== null) || isRaw(x)) return x;
   }
   const seen = done.get(x);
   if (seen) return seen;
@@ -105,7 +114,7 @@ function show(x, changed, views) {
   const t = goStruct(x);
   if (t) return view(x, t, changed, views);
   const proto = Object.getPrototypeOf(x);
-  if (!Array.isArray(x) && proto !== Object.prototype && proto !== null) return x;
+  if (!Array.isArray(x) && ((proto !== Object.prototype && proto !== null) || isRaw(x))) return x;
   let out = null;
   for (const k of Object.keys(x)) {
     const v = x[k];

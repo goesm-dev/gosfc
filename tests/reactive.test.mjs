@@ -3,12 +3,14 @@
 // Computeds, watchers, lifecycle hooks, v-model, template refs, props that
 // change, prop defaults and emits, and state shared by components.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import gosfc from "@gosfc/vite";
-import { createServer } from "vite";
+import { build, createServer, preview } from "vite";
 
 const root = fileURLToPath(new URL("./fixtures/app/", import.meta.url));
 const chromium = process.env.CHROMIUM ?? "/opt/pw-browsers/chromium";
@@ -105,4 +107,41 @@ test("vue package: Refs, Computeds, watchers, hooks, v-model, template refs, fun
   assert.equal(await text(".exp-sync"), "2");
 
   assert.deepEqual(errors, []);
+});
+
+test("a template ref to a component that is not closed is its public instance, untouched", { skip: !existsSync(chromium) && "no Chromium" }, async (t) => {
+  const { chromium: pw } = await import("playwright-core");
+  const options = () => ({ root, configFile: false, logLevel: "silent", plugins: [gosfc(), vue()] });
+  const browser = await pw.launch({ executablePath: chromium });
+  t.after(() => browser.close());
+  const outDir = mkdtempSync(path.join(tmpdir(), "gosfc-openref-"));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+  const dev = async () => {
+    const server = await createServer({ ...options(), server: { port: 0 } });
+    await server.listen();
+    return server;
+  };
+  const built = async () => {
+    await build({ ...options(), build: { outDir, rollupOptions: { input: path.join(root, "openref.html") } } });
+    return preview({ ...options(), build: { outDir }, preview: { port: 0 } });
+  };
+  for (const [name, serve] of [["dev", dev], ["build", built]]) {
+    const server = await serve();
+    t.after(() => server.close());
+    const p = await browser.newPage();
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    // In development Vue warns when the keys of the instance are enumerated.
+    p.on("console", (m) => m.type() === "warning" && errors.push(m.text()));
+    await p.goto(new URL("openref.html", server.resolvedUrls.local[0]).href, { waitUntil: "networkidle" });
+    for (const n of ["3", "5"]) {
+      await p.click("button.open-add");
+      await p.waitForFunction((n) => document.querySelector(".open-add").textContent === n && document.querySelector(".open-n").textContent === n, n, { timeout: 20000 });
+    }
+    // In a build the instance leads to Vue's internals, and through them to
+    // everything the app provides: nothing walked them.
+    assert.equal(await p.evaluate(() => window.probeReads), 0, name);
+    assert.deepEqual(errors, [], name);
+  }
 });
