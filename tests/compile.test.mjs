@@ -261,6 +261,23 @@ func Pick() {}
   await compileSfc(options, component("TmpOptions.vue", options), { root: app });
 });
 
+test("the events a Go block emits are declared, as defineEmits does", async () => {
+  const sfc = (plain, setup) => `<template><button @click="Press">x</button></template>\n${plain}<script setup lang="go">\nimport "github.com/goesm-dev/gosfc/vue"\n\n${setup}\n</script>\n`;
+  const compiled = async (source) => (await compileSfc(source, component("TmpEmits.vue", source), { root: app })).code;
+  const block = 'const Closed = "closed"\n\nemit := vue.Emitter()\n\nfunc Press() {\n\temit("click")\n\temit(Closed)\n}';
+  assert.match(await compiled(sfc("", block)), /^defineEmits\(\["click","closed"\]\); defineExpose\(/m);
+  // Only names known at run time: none is declared, and Vue warns in
+  // development of the ones it emits.
+  assert.match(await compiled(sfc("", 'emit := vue.Emitter()\n\nfunc Press() { emit(vue.NewRef("x").Get()) }')), /^defineEmits\(\[\]\); /m);
+  // No emitter, or a plain <script> whose options have emits: they stay.
+  assert.doesNotMatch(await compiled(sfc("", "n := vue.NewRef(0)\n\nfunc Press() { n.Set(1) }")), /defineEmits/);
+  for (const options of ['{ emits: ["click", "later"] }', 'defineComponent({ inheritAttrs: false, "emits": [] })', "options", "{ ...options }", '{ ["em" + "its"]: ["later"] }', "options({})"]) {
+    const code = await compiled(sfc(`<script lang="ts">\nimport { defineComponent } from "vue";\nimport options from "./options";\nexport default ${options};\n</script>\n`, block));
+    assert.doesNotMatch(code, /defineEmits/, options);
+  }
+  assert.match(await compiled(sfc("<script>\nexport const n = 1;\nexport default { inheritAttrs: false, methods: { emits() {} } };\n</script>\n", block)), /defineEmits/);
+});
+
 test("a Go block that blocks in the setup is an error naming the calls that block", async () => {
   const source = `<template>
   <p>{{ n }}</p>

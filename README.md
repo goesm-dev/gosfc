@@ -162,7 +162,7 @@ vue.Watch(func() int { return seconds.Get() }, func(n int) { emit("tick", n) })
 * A Go function called from the template is re-run when a Ref it read changes.
 * `vue.NewComputed` derives a cached value; `vue.Watch` and `vue.WatchEffect` run side effects, and also re-run when the component's props change. `vue.Flush("post")` runs a watcher after Vue updated the page, `vue.Flush("sync")` at once within each `Set` (`vue.Watch(src, cb, vue.Flush("post"))`); the default is `"pre"`, as in Vue. `Watch` takes a source of any type: values are compared with `==`, `js.Value`s with `Equal`, and values that cannot be compared (slices, maps, functions) are always new; a `Ref`'s `Set` compares the same way.
 * `vue.Expose("Focus", Focus)` adds a property to what a parent reaches through a template ref, as `defineExpose` does: a function is callable (and renders the component again like an event handler), a `Ref` or `Computed` reads as its current value, and other values are converted when read, as goesm converts the values Go passes to JavaScript. A component that exposes nothing is closed, as a `<script setup>` is. vue-tsc sees the exposed names, typed `any`.
-* `vue.OnMounted`, `OnBeforeUnmount`, `OnUnmounted`, `vue.Emitter` and `vue.Expose` belong to the component being set up: call them from the top level of the block. `emit("update:modelValue", v)` with a `ModelValue` prop makes the component work with `v-model`.
+* `vue.OnMounted`, `OnBeforeUnmount`, `OnUnmounted`, `vue.Emitter` and `vue.Expose` belong to the component being set up: call them from the top level of the block. The events a block emits are declared as `defineEmits` declares them, so a parent's `@click` on a component that emits `click` is called for that event only, not also for the clicks of the root element: these are the names passed to the function `vue.Emitter()` returns as string literals or constants of the block (`const Closed = "closed"`). Declare an event emitted under another name in the `emits` option of a plain `<script>` next to the Go block (`export default { emits: ["closed"] }`, with all the events: it replaces the declaration of gosfc); in development Vue warns about an event that is not declared. `emit("update:modelValue", v)` with a `ModelValue` prop makes the component work with `v-model`.
 * Outside a goesm build (`go test`), Refs and Computeds hold and compute values, and watchers and hooks never run.
 * gosfc needs goesm v0.0.1-beta.6 or newer: handles inside an `any` have their methods, several packages build as one program, and a component's function variables (`update := func() {...}`) do not make its setup async because some other function value of the app blocks.
 
@@ -344,7 +344,7 @@ function onRated(stars: number) {
 ```
 
 * The props are the fields of `type Props struct`, under the names the component declares them by (`label`, `max`, and `noteText` for a field tagged `json:"note-text"`). A prop is optional when its field has a `default` tag, has `omitempty` in its `js` or `json` tag, or has a type that holds nil (a pointer, slice, map, function or interface: `null`) or is a `bool`; the other props are required (`<Rating max="3" />` without `label` is `error TS2345`). Their types are the ones goesm gives the fields (`<Rating :max="'three'" />` is `error TS2322: Type 'string' is not assignable to type 'number'`), read from the types file of the previous section, so that file must be in the TypeScript project. Until the Go has been compiled once (a dev server, a build, `astro sync` or `astro check`), the props are `any`.
-* The events are the names the block passes as string literals to the function `vue.Emitter()` returns, with arguments of type `any`.
+* The events are the names the block passes to the function `vue.Emitter()` returns, as string literals or constants of the block, with arguments of type `any`.
 * The template of a Go component reads the bindings of its Go block, typed `any`. A name the block does not declare is an error.
 
 The plugin reads a Go block with `go tool gosfc synth`, as the Vite plugin does; it compiles no Go. Without the go command or the gosfc tool, it warns once and types the props and bindings of Go components as `any`. The view maps to nothing in the `.vue` file, so errors, hovers and formatting never land on the Go code (editor support for Go is gopls's, see ARCHITECTURE.md §12).
@@ -355,7 +355,7 @@ The plugin reads a Go block with `go tool gosfc synth`, as the Vite plugin does;
 
 Limitations:
 
-* An event the block emits through another function or package, or under a name that is not a string literal, is not declared. vue-tsc reports an undeclared event only with `checkUnknownEvents`.
+* An event the block emits through another function or package, or under a name that is neither a string literal nor a constant of the block, is not declared. vue-tsc reports an undeclared event only with `checkUnknownEvents`.
 * The fields of an embedded struct in Props are not declared as props; at run time they are not Vue props either, and are read from the attributes.
 
 ## Benchmark
