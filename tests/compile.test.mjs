@@ -571,6 +571,45 @@ if slug == "" {
   assert.match(setup.code, / as "GetStaticPaths"/);
 });
 
+test("Go blocks compile in a directory no import path can name, such as [id] of a dynamic route", async (t) => {
+  const dir = path.join(app, "src", "[id]", "(メモ)");
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(path.join(app, "src", "[id]"), { recursive: true, force: true }));
+  const synthetic = "example.com/fixture/src/_gosfc/~5b~id~5d~/~28~~30e1~~30e2~~29~";
+
+  const page = `---go
+import cart "example.com/fixture/src/cart/pkg"
+
+//goesm:import "./title.js" title
+func title(id string) string
+
+heading := title(Astro.Param("id"))
+total := cart.Total([]cart.Item{{Price: 3, Quantity: 2}})
+---
+
+<h1>{heading}: {total}</h1>
+<script lang="go">
+println("hi")
+</script>
+`;
+  const file = path.join(dir, "edit.astro");
+  writeFileSync(file, page);
+  writeFileSync(path.join(dir, "title.js"), "export const title = (id) => id;\n");
+  const r = await compileAstro(page, file, { root: app });
+  assert.deepEqual(r.blocks, [`${synthetic}/edit_astro`, `${synthetic}/edit_astro_script0`]);
+  const setup = r.modules.find((m) => m.importPath === `${synthetic}/edit_astro`);
+  assert.ok(setup.code.includes(JSON.stringify(path.join(dir, "title.js"))), setup.code);
+
+  const vue = `<script setup lang="go">\nn := 1\n</script>\n<template>{{ n }}</template>\n`;
+  const component = path.join(dir, "Row.vue");
+  writeFileSync(component, vue);
+  assert.match((await compileSfc(vue, component, { root: app })).code, new RegExp(`from "go:${synthetic}/row_vue"`));
+
+  const bad = page.replace("Astro.Param(", "cart.Total(");
+  const e = await compileAstro(bad, file, { root: app }).then(() => assert.fail("expected an error"), (e) => e);
+  assert.match(e.message, /src\/\[id\]\/\(メモ\)\/edit\.astro:7:\d+: cannot use .*\[go\/types\]/);
+});
+
 test("goPrerender reads const Prerender of a Go frontmatter", () => {
   assert.equal(goPrerender("---go\nconst Prerender = false\n---\n<p />\n"), false);
   assert.equal(goPrerender("---go\nconst (\n\tPartial = true\n\tPrerender = true // on demand\n)\n---\n"), true);

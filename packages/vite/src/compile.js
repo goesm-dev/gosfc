@@ -624,10 +624,25 @@ function goScripts(code, from) {
  * }} BlockInput
  */
 
+/**
+ * Where in the Go module the synthetic package of a block of filename lives:
+ * a directory that exists only in the overlay, below the component, so the Go
+ * visibility rules (internal/) apply as if the component were Go code in its
+ * own directory. A directory no import path can name, such as the [id] of a
+ * dynamic route, moves below the _gosfc of the nearest one an import path
+ * can, with those characters escaped.
+ */
+function blockDir(mod, filename, pkgName) {
+  const dirs = path.relative(mod.dir, path.dirname(filename)).split(path.sep).filter(Boolean);
+  const invalid = dirs.findIndex((d) => /[^\w.~+-]/.test(d));
+  const named = invalid < 0 ? dirs.length : invalid;
+  const escaped = dirs.slice(named).map((d) => d.replace(/[^\w.+-]/gu, (c) => `~${c.codePointAt(0).toString(16)}~`));
+  return [...dirs.slice(0, named), "_gosfc", ...escaped, pkgName].join("/");
+}
+
 /** The import path of the synthetic package of a block of filename. */
 export function blockImportPath(mod, filename, pkgName) {
-  const relDir = path.relative(mod.dir, path.dirname(filename)).split(path.sep).join("/");
-  return [mod.modulePath, relDir, "_gosfc", pkgName].filter(Boolean).join("/");
+  return `${mod.modulePath}/${blockDir(mod, filename, pkgName)}`;
 }
 
 /**
@@ -644,10 +659,7 @@ export async function synthBlock(b) {
     throw sfcError(filename, code, contentOffset, `no go.mod found for this file; ${blockName} imports Go packages of a Go module`, b.root);
   }
 
-  // The synthetic package lives in a directory that exists only in the
-  // overlay, below the component, so the Go visibility rules (internal/)
-  // apply as if the component were Go code in its own directory.
-  const synthDir = path.join(path.dirname(filename), "_gosfc", pkgName);
+  const dir = blockDir(mod, filename, pkgName);
   const importPath = blockImportPath(mod, filename, pkgName);
 
   const tagPos = lineCol(code, tagOffset);
@@ -686,8 +698,8 @@ export async function synthBlock(b) {
   const relLines = [start.line, start.line + content.split("\n").length - 1];
   return {
     importPath,
-    pattern: "./" + path.relative(mod.dir, synthDir).split(path.sep).join("/"),
-    synthDir,
+    pattern: "./" + dir,
+    synthDir: path.join(mod.dir, dir),
     go: synth.go,
     filename,
     code,
