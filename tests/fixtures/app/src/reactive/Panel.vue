@@ -17,6 +17,7 @@
     <p class="slowest">{{ slowest }}</p>
     <button class="bump" @click="bump">{{ clicks }}</button>
     <FunctionRef />
+    <SlotRef v-slot="{ set, calls }" :step="ticks"><p :ref="set" class="sref-calls">{{ calls }}</p></SlotRef>
     <Exposer ref="exposer" />
     <button class="use-exposed" @click="UseExposed">{{ exposed }}</button>
     <Press @click="Pressed" @focus="Focused">{{ presses }} {{ focuses }}</Press>
@@ -38,6 +39,9 @@ var Child js.Value
 
 //goesm:import "./FunctionRef.vue"
 var FunctionRef js.Value
+
+//goesm:import "./SlotRef.vue"
+var SlotRef js.Value
 
 //goesm:import "./Exposer.vue"
 var Exposer js.Value

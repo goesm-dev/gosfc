@@ -95,6 +95,12 @@ test("vue package: Refs, Computeds, watchers, hooks, v-model, template refs, fun
   await waitText("button.fref-bump", "2");
   assert.equal(await text(".fref-calls"), "2");
 
+  // The same for a function the component gives the content of its slot,
+  // where the first call after the mount is one of a patch (a new tick is a
+  // new prop): the component renders once more, which shows that call, and
+  // then once for each of the two other ticks.
+  assert.equal(await text(".sref-calls"), "4");
+
   // An event the child emits is the component's own: @click does not also
   // reach the root element, whose click it would be called for again. A
   // listener of another event does.

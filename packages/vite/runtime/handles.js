@@ -19,13 +19,17 @@
 // is read, so cyclic structures cost nothing until they are read. A method
 // call reports a change like any other Go call.
 //
+// The conversion copies: reading an unchanged Go value twice gives two
+// objects that Vue takes for different values. show therefore takes what the
+// same place showed before and gives that again where it is equal: a list in
+// which one item changed is a new array of the old items and a new one.
+//
 // The conversion is goesm's (goToJS of the struct type with the handles
 // kept, and classTypes for the type of a Go object), from the goesm runtime
 // the components' modules import.
 
 import { Kind, classTypes } from "gosfc:goesm/@goesm/runtime/index.ts";
 import { goToJS } from "gosfc:goesm/@goesm/runtime/jsabi.ts";
-import { fromGo } from "gosfc:convert.js";
 
 const VIEW = Symbol("gosfc handle");
 
@@ -39,24 +43,73 @@ const VIEW = Symbol("gosfc handle");
 const isRaw = (x) => x.__v_skip === true;
 
 /**
+ * Whether x is one of Vue's proxies (reactive, readonly): an object of a
+ * js.Value, which is followed and written through and is shown as it is.
+ * @param {object} x
+ */
+const isProxy = (x) => x.__v_raw !== undefined;
+
+/**
+ * What a binding belongs to: changed is called after each call of a Go
+ * function, which may have changed Go state.
+ * @typedef {{ changed: () => void }} Host
+ */
+
+/**
+ * Whether x is a JavaScript function that Go holds in a js.Value and that is
+ * known by properties of its own, which a function calling it would not have:
+ * an Astro component (isAstroComponentFactory) or a Vue functional component
+ * (props, emits). It is the same function in the template. (The functions
+ * goesm makes of Go functions have no properties.)
+ * @param {Function} x
+ */
+export const isJSFunction = (x) => Object.keys(x).length > 0;
+
+/**
+ * Calls the Go function f with the handles of its view arguments. The result
+ * is as the ABI converts it, or the Promise of what is shown of it for a Go
+ * function that blocks (channels, ...).
+ * @param {(...args: any[]) => any} f
+ * @param {any[]} args
+ * @param {Host} [host]
+ */
+export function callGo(f, args, host) {
+  let r;
+  try {
+    r = args.length === 0 ? f() : f(...args.map(unview));
+  } catch (e) {
+    host?.changed();
+    throw e;
+  }
+  if (r instanceof Promise) {
+    return r.then(
+      (v) => {
+        host?.changed();
+        return show(v, host);
+      },
+      (e) => {
+        host?.changed();
+        throw e;
+      },
+    );
+  }
+  host?.changed();
+  return r;
+}
+
+/**
  * A value from Go for the template: a function calls Go with the handles of
  * its view arguments and shows its result; other values are shown.
- *
- * A function with properties of its own is a JavaScript function that Go
- * holds in a js.Value, and is the same function in the template: an Astro
- * component (isAstroComponentFactory) or a Vue functional component (props,
- * emits) is known by its properties, which a function calling it would not
- * have. (The functions goesm makes of Go functions have none.)
  * @param {unknown} x
- * @param {() => void} [changed] reported after each call of a Go function
+ * @param {Host} [host]
+ * @param {unknown} [before] what was shown here before
  */
-export function toTemplate(x, changed) {
-  if (typeof x !== "function") return show(x, changed, new Map());
-  if (Object.keys(x).length) return x;
-  const f = fromGo((...args) => x(...args.map(unview)), changed);
+export function toTemplate(x, host, before) {
+  if (typeof x !== "function") return show(x, host, before);
+  if (isJSFunction(x)) return x;
   return (...args) => {
-    const r = f(...args);
-    return r instanceof Promise ? r.then((v) => show(v, changed, new Map())) : show(r, changed, new Map());
+    const r = callGo(x, args, host);
+    return r instanceof Promise ? r : show(r, host);
   };
 }
 
@@ -104,36 +157,120 @@ function goStruct(x) {
 }
 
 /**
- * x with the handles in it replaced by views; x itself when it has none.
+ * x, a value the ABI converted, with the handles in it replaced by views.
+ * What is equal in before, the value shown in the same place before, is taken
+ * from there, so that an unchanged value is the same value.
  * @param {unknown} x
- * @param {(() => void) | undefined} changed
- * @param {Map<object, object>} views the views made by this showing, by handle
+ * @param {Host} [host]
+ * @param {unknown} [before]
  */
-function show(x, changed, views) {
-  if (x === null || typeof x !== "object" || x[VIEW]) return x;
+export function show(x, host, before) {
+  return x === null || typeof x !== "object" ? x : showObject(x, { host, views: null }, before);
+}
+
+/**
+ * @param {object} x
+ * @param {{ host?: Host, views: Map<object, object> | null }} showing the views made by this showing, by handle
+ * @param {unknown} before
+ */
+function showObject(x, showing, before) {
+  if (x === before || x[VIEW]) return x;
+  if (before === null || typeof before !== "object") before = undefined;
+  if (Array.isArray(x)) return showArray(x, showing, Array.isArray(before) ? before : undefined);
   const t = goStruct(x);
-  if (t) return view(x, t, changed, views);
+  if (t) return view(x, t, showing, before);
   const proto = Object.getPrototypeOf(x);
-  if (!Array.isArray(x) && ((proto !== Object.prototype && proto !== null) || isRaw(x))) return x;
+  if (proto !== Object.prototype && proto !== null) return sameData(x, before) ? before : x;
+  if (isRaw(x) || isProxy(x)) return x;
+  if (before && (Object.getPrototypeOf(before) !== proto || before[VIEW] || isProxy(before))) before = undefined;
+  const keys = Object.keys(x);
+  let same = before !== undefined && Object.keys(before).length === keys.length;
   let out = null;
-  for (const k of Object.keys(x)) {
+  for (const k of keys) {
     const v = x[k];
-    if (v === null || typeof v !== "object") continue;
-    const s = show(v, changed, views);
-    if (s !== v) (out ??= Array.isArray(x) ? x.slice() : { ...x })[k] = s;
+    const b = before?.[k];
+    if (v !== null && typeof v === "object") {
+      const s = showObject(v, showing, b);
+      if (s !== v) (out ??= { ...x })[k] = s;
+      same &&= s === b;
+    } else {
+      same &&= Object.is(v, b) && (v !== undefined || k in before);
+    }
   }
-  return out ?? x;
+  return same ? before : (out ?? x);
+}
+
+/** showObject for an array. */
+function showArray(x, showing, before) {
+  if (isProxy(x)) return x;
+  if (before && isProxy(before)) before = undefined;
+  let same = before !== undefined && before.length === x.length;
+  let out = null;
+  let moved = null;
+  for (let i = 0; i < x.length; i++) {
+    const v = x[i];
+    let b = before?.[i];
+    if (v !== null && typeof v === "object") {
+      // Where items were added, removed or sorted, an item is compared with
+      // the one that has the same first field, such as an ID.
+      if (before) {
+        const id = firstField(v);
+        if (id !== undefined && firstField(b) !== id) b = (moved ??= byFirstField(before)).get(id);
+      }
+      const s = showObject(v, showing, b);
+      if (s !== v) (out ??= x.slice())[i] = s;
+      same &&= s === before[i];
+    } else {
+      same &&= Object.is(v, b);
+    }
+  }
+  return same ? before : (out ?? x);
+}
+
+/** The value of the first field of an object, if it is a string or a number. */
+function firstField(o) {
+  if (o === null || typeof o !== "object" || Array.isArray(o)) return undefined;
+  for (const k in o) {
+    const v = o[k];
+    return typeof v === "string" || typeof v === "number" ? v : undefined;
+  }
+}
+
+function byFirstField(xs) {
+  const m = new Map();
+  for (const x of xs) {
+    const id = firstField(x);
+    if (id !== undefined && !m.has(id)) m.set(id, x);
+  }
+  return m;
+}
+
+/** Whether x and y are the same time, the same bytes, or maps of the same plain values. */
+function sameData(x, y) {
+  if (x instanceof Date) return y instanceof Date && Object.is(x.getTime(), y.getTime());
+  if (x instanceof Uint8Array) return y instanceof Uint8Array && x.length === y.length && x.every((b, i) => b === y[i]);
+  if (x instanceof Map) return y instanceof Map && x.size === y.size && [...x].every(([k, v]) => y.has(k) && Object.is(v, y.get(k)));
+  return false;
 }
 
 /** The view of the handle h of struct type t. */
-function view(h, t, changed, views) {
+function view(h, t, showing, before) {
+  const views = (showing.views ??= new Map());
   const seen = views.get(h);
   if (seen) return seen;
+  const { host } = showing;
+  const fields = goToJS(t, h, true);
+  const keys = Object.keys(fields);
+  // A view of the same object with the same plain fields. One with objects in
+  // it is made again: what its getters returned is older.
+  if (before && before[VIEW] === h && keys.every((k) => (fields[k] === null || typeof fields[k] !== "object") && Object.is(fields[k], before[k]))) {
+    views.set(h, before);
+    return before;
+  }
   const v = {};
   views.set(h, v);
   Object.defineProperty(v, VIEW, { value: h });
-  const fields = goToJS(t, h, true);
-  for (const k of Object.keys(fields)) {
+  for (const k of keys) {
     const f = fields[k];
     if (f === null || typeof f !== "object") {
       v[k] = f;
@@ -143,7 +280,7 @@ function view(h, t, changed, views) {
     Object.defineProperty(v, k, {
       enumerable: true,
       configurable: true,
-      get: () => (shown ??= { value: show(f, changed, views) }).value,
+      get: () => (shown ??= { value: showObject(f, showing, undefined) }).value,
     });
   }
   // The exported methods: own (added by the ABI to a handle it could not see
@@ -151,7 +288,7 @@ function view(h, t, changed, views) {
   for (let o = h; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const k of Object.getOwnPropertyNames(o)) {
       if (k in v || !/^\p{Lu}/u.test(k) || typeof h[k] !== "function") continue;
-      Object.defineProperty(v, k, { value: toTemplate(h[k].bind(h), changed), configurable: true });
+      Object.defineProperty(v, k, { value: toTemplate(h[k].bind(h), host), configurable: true });
     }
   }
   return v;

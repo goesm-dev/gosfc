@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileAstro, compileSfc, goPrerender } from "@gosfc/vite";
+import { templateScope } from "../packages/vite/src/compile.js";
 
 const app = fileURLToPath(new URL("./fixtures/app/", import.meta.url));
 const tmp = [];
@@ -48,7 +49,7 @@ button { color: red; }
   const r = await compileSfc(source, file, { root: app });
   assert.match(r.code, /<script setup lang="ts">/);
   assert.match(r.code, /const total = __gosfc\.binding\("total"\);/);
-  assert.match(r.code, /const Increment = __gosfc\.binding\("Increment"\);/);
+  assert.match(r.code, /const Increment = \(\.\.\.args\) => __gosfc\.call\(1, "Increment", args\);/);
   assert.match(r.code, /from "go:example\.com\/fixture\/src\/_gosfc\/tmpcounter_vue"/);
   assert.ok(r.code.startsWith(source.slice(0, source.indexOf("<script"))), "template changed");
   assert.ok(r.code.endsWith(source.slice(source.indexOf("</script>"))), "style changed");
@@ -94,6 +95,63 @@ canvas { height: v-bind(w); }
   assert.doesNotMatch(setup.code, /"(helper|unused)"/, "the lookup returns a binding the template does not use");
 });
 
+test("the glue of a binding follows what the block can do with it", async () => {
+  const source = `<template>
+  <Badge :label="Label()" />
+  <p @click="Swap">{{ Shown() }} {{ limit }} {{ n }} {{ Taken() }}</p>
+</template>
+
+<script setup lang="go">
+import "syscall/js"
+
+//goesm:import "./Badge.vue"
+var Badge js.Value
+
+const limit = 3
+n := 1
+
+func Label() string { return "x" }
+func Shown() string { return "a" }
+func Taken() string { return "b" }
+func Swap() { Shown, n = Label, 2 }
+
+taken := &Taken
+_ = taken
+</script>
+`;
+  const file = component("TmpKinds.vue", source);
+  const r = await compileSfc(source, file, { root: app });
+  // A component and a constant never change, nor does a function that
+  // nothing assigns to; what may change is a ref.
+  assert.match(r.code, /const Badge = __gosfc\.constant\("Badge"\);/);
+  assert.match(r.code, /const limit = __gosfc\.constant\("limit"\);/);
+  assert.match(r.code, /const Label = \(\.\.\.args\) => __gosfc\.call\(\d+, "Label", args\);/);
+  for (const name of ["n", "Shown", "Taken"]) assert.ok(r.code.includes(`const ${name} = __gosfc.binding("${name}");`), name);
+});
+
+test("the glue tells the bridge whether the template passes values on", async () => {
+  const { parse } = await import("vue/compiler-sfc");
+  const passesOn = (template) => {
+    const { descriptor } = parse(`<template>${template}</template>`);
+    return templateScope(descriptor, "/app/Traits.vue").passesOn;
+  };
+  for (const [want, template] of [
+    [false, `<p :class="Class()" @click="Click">{{ Text() }}</p>`],
+    [false, `<p v-for="x in xs" v-show="x" :key="x"><input v-model="name"></p>`],
+    [false, `<p :ref="(el) => Set(el)"><Icon name="a" /><slot name="b" /></p>`],
+    [true, `<Icon :name="Name()" />`],
+    [true, `<Icon v-if="ok" /><p v-else><Icon v-for="i in n" :name="i" /></p>`],
+    [true, `<Card><template #title="{ x }"><Icon :name="x" /></template></Card>`],
+    [true, `<Card v-slot="{ x }">{{ x }}</Card>`],
+    [true, `<Icon @load="Load" />`],
+    [true, `<Field v-model="name" />`],
+    [true, `<slot :item="Item()" />`],
+    [true, `<p v-focus="Focus()" />`],
+  ]) {
+    assert.equal(passesOn(template), want, template);
+  }
+});
+
 test("a template in another file keeps every binding", async () => {
   const source = `<template src="./TmpExt.html"></template>
 
@@ -119,7 +177,7 @@ _ = cart.Total(nil)
 `;
   const file = component("TmpNoBindings.vue", source);
   const r = await compileSfc(source, file, { root: app });
-  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+"\);/);
+  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", false\);/);
   assert.doesNotMatch(r.code, /__gosfc\.binding/);
 });
 
@@ -287,10 +345,10 @@ test("the events a Go block emits are declared, as defineEmits does", async () =
   const sfc = (plain, setup) => `<template><button @click="Press">x</button></template>\n${plain}<script setup lang="go">\nimport "github.com/goesm-dev/gosfc/vue"\n\n${setup}\n</script>\n`;
   const compiled = async (source) => (await compileSfc(source, component("TmpEmits.vue", source), { root: app })).code;
   const block = 'const Closed = "closed"\n\nemit := vue.Emitter()\n\nfunc Press() {\n\temit("click")\n\temit(Closed)\n}';
-  assert.match(await compiled(sfc("", block)), /^defineEmits\(\["click","closed"\]\); defineExpose\(/m);
+  assert.match(await compiled(sfc("", block)), /^defineEmits\(\["click","closed"\]\);$/m);
   // Only names known at run time: none is declared, and Vue warns in
   // development of the ones it emits.
-  assert.match(await compiled(sfc("", 'emit := vue.Emitter()\n\nfunc Press() { emit(vue.NewRef("x").Get()) }')), /^defineEmits\(\[\]\); /m);
+  assert.match(await compiled(sfc("", 'emit := vue.Emitter()\n\nfunc Press() { emit(vue.NewRef("x").Get()) }')), /^defineEmits\(\[\]\);$/m);
   // No emitter, or a plain <script> whose options have emits: they stay.
   assert.doesNotMatch(await compiled(sfc("", "n := vue.NewRef(0)\n\nfunc Press() { n.Set(1) }")), /defineEmits/);
   for (const options of ['{ emits: ["click", "later"] }', 'defineComponent({ inheritAttrs: false, "emits": [] })', "options", "{ ...options }", '{ ["em" + "its"]: ["later"] }', "options({})"]) {
