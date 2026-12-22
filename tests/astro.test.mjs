@@ -339,8 +339,11 @@ if Astro.URL().Query().Get("to") == "post" {
 	Astro.Respond(Astro.Redirect("/posts/first-post/", 307))
 }
 query := Astro.URL().RawQuery
+
+// The block's in the template, unlike in one of Vue.
+func Symbol(s string) string { return "go " + s }
 ---
-<p id="gate">{query}</p>
+<p id="gate">{Symbol(query)}</p>
 `,
   );
   t.after(() => rmSync(page, { force: true }));
@@ -350,7 +353,7 @@ query := Astro.URL().RawQuery
   // Rendered on demand (Prerender is false): the page sees the query.
   let r = await fetch(base + "/gate?x=1");
   assert.equal(r.status, 200);
-  assert.match(await r.text(), /<p id="gate"[^>]*>x=1<\/p>/);
+  assert.match(await r.text(), /<p id="gate"[^>]*>go x=1<\/p>/);
   r = await fetch(base + "/gate?to=post", { redirect: "manual" });
   assert.equal(r.status, 307);
   assert.equal(new URL(r.headers.get("location"), base).pathname, "/posts/first-post/");

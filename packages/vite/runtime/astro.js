@@ -27,3 +27,11 @@ export async function runGo(setup, props, astroProps, defaults, astro) {
   const lookup = await (props ? setup(unview(readProps(props(), astroProps ?? {}, defaults)), astro) : setup(astro));
   return (name) => toTemplate(lookup(name));
 }
+
+/**
+ * The Response the block gave with Astro.Respond, which package astro keeps
+ * on Astro's global. (Read here, as a frontmatter may declare a Symbol.)
+ * @param {object} astro
+ * @returns {Response | undefined}
+ */
+export const responseOf = (astro) => astro[Symbol.for("gosfc.response")];
