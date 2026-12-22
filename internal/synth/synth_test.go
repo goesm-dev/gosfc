@@ -331,7 +331,8 @@ func Close() {
 	emit("update:" + Last, 1)
 }
 `, []string{"closed", "opened", "last", "direct"}},
-		// A parameter, a variable or a result hides the constant of its name.
+		// A parameter, a variable or a result hides the constant, or the
+		// emitter, of its name where it is declared.
 		{`
 import "github.com/goesm-dev/gosfc/vue"
 
@@ -348,7 +349,7 @@ const (
 
 emit := vue.Emitter()
 
-func Send(Param, Second string) (Result string) {
+func Send(f func(Shown string) interface{}, Param, Second string) (Result string) {
 	Local := Param
 	var Var = Second
 	const Inner = "x"
@@ -364,7 +365,33 @@ func Send(Param, Second string) (Result string) {
 	emit(Shown, Local)
 	return
 }
-`, []string{"shown"}},
+
+func Call(emit func(string, ...any)) {
+	emit("another function's")
+	func() { emit("another function's too") }()
+}
+
+func Later() {
+	go func(Shown string) { emit(Shown) }("x")
+	emit(Param)
+	{
+		emit := println
+		emit("printed")
+	}
+	emit("changed")
+}
+
+for _, Local := range []string{"a"} {
+	emit(Local)
+}
+
+e := func() func(string, ...any) {
+	e := vue.Emitter()
+	e("made here")
+	return e
+}()
+e(Local)
+`, []string{"shown", "param", "changed", "made here", "local"}},
 		// An emitter, and no event known by name.
 		{`
 import "github.com/goesm-dev/gosfc/vue"

@@ -780,7 +780,7 @@ func blankLine(src string) bool {
 // of a variable assigned vue.Emitter() (emit := vue.Emitter(), then
 // emit("picked", ...)), or of vue.Emitter() itself, wherever in the block
 // they are, that are a string literal or a constant of the block set to one
-// (whose name nothing in the block hides). It reads tokens, as the rest of synth does, so it does not follow the
+// (that nothing hides there). It reads tokens, as the rest of synth does, so it does not follow the
 // emitter into other functions or packages. The result is nil when the block
 // does not call vue.Emitter().
 func emits(items []item) []string {
@@ -819,14 +819,14 @@ func emits(items []item) []string {
 		return nil
 	}
 	consts := stringConsts(items)
-	for n := range innerNames(items) {
-		delete(consts, n)
-	}
 	seen := map[string]bool{}
 	for _, it := range items {
+		s := scopes{toks: it.toks, emitter: func(i int) bool { return emitterCall(it.toks[i:]) > 0 }}
+		s.push()
 		for i, t := range it.toks {
+			s.next(i)
 			n := emitterCall(it.toks[i:])
-			if n == 0 && t.tok == token.IDENT && emitters[t.lit] && (i == 0 || it.toks[i-1].tok != token.PERIOD) {
+			if n == 0 && t.tok == token.IDENT && emitters[t.lit] && !s.hidden(t.lit) && (i == 0 || it.toks[i-1].tok != token.PERIOD) {
 				n = 1
 			}
 			// The call's parenthesis, its first argument, and what ends it.
@@ -840,7 +840,9 @@ func emits(items []item) []string {
 				s, err := strconv.Unquote(args[1].lit)
 				ev, ok = s, err == nil
 			case token.IDENT:
-				ev, ok = consts[args[1].lit]
+				if !s.hidden(args[1].lit) {
+					ev, ok = consts[args[1].lit]
+				}
 			}
 			if ok && !seen[ev] {
 				seen[ev] = true
@@ -884,54 +886,100 @@ func stringConsts(items []item) map[string]string {
 	return out
 }
 
-// innerNames returns the names the block may declare below its top level,
-// where they hide its constants: those of parameters, results, := and the
-// var and const of a function. It reads tokens, so it returns some names
-// that declare nothing (the types of unnamed parameters) and does not say
-// where a name is hidden.
-func innerNames(items []item) map[string]bool {
-	out := map[string]bool{}
-	for _, it := range items {
-		t := it.toks
-		if len(t) > 0 && t[0].tok == token.CONST {
-			continue // the block's own constants
+// scopes follows, over the tokens of an item, the names that parameters,
+// results, := and the var and const of a function declare, which hide those
+// of the block's top level. A name declared in the header of an if, for or
+// switch stays hidden to the end of the block around it.
+type scopes struct {
+	toks []tok
+	// emitter reports whether the tokens from i on call vue.Emitter().
+	emitter func(i int) bool
+	// stack has the names declared in each open brace, the item itself
+	// first: false for one that holds an emitter.
+	stack []map[string]bool
+	// params are the names of the signature that ends at the token sigEnd,
+	// until its body.
+	params []string
+	sigEnd int
+}
+
+func (s *scopes) push() { s.stack = append(s.stack, map[string]bool{}) }
+
+func (s *scopes) declare(name string, hides bool) { s.stack[len(s.stack)-1][name] = hides }
+
+// hidden reports whether name is declared below the block's top level, at
+// the token next was called with last.
+func (s *scopes) hidden(name string) bool {
+	for i := len(s.stack) - 1; i >= 0; i-- {
+		if hides, ok := s.stack[i][name]; ok {
+			return hides
 		}
-		for i := range t {
-			switch t[i].tok {
-			case token.DEFINE:
-				for j := i - 1; j >= 0 && t[j].tok == token.IDENT; j -= 2 {
-					out[t[j].lit] = true
-					if j == 0 || t[j-1].tok != token.COMMA {
-						break
-					}
+	}
+	return false
+}
+
+// next goes on to the token i, the one after the last.
+func (s *scopes) next(i int) {
+	t := s.toks
+	switch t[i].tok {
+	case token.LBRACE:
+		s.push()
+		if i > 0 && (t[i-1].tok == token.INTERFACE || t[i-1].tok == token.STRUCT) {
+			return // of a type in the signature
+		}
+		for _, n := range s.params {
+			s.declare(n, true)
+		}
+		s.params = nil
+	case token.RBRACE:
+		if len(s.stack) > 1 {
+			s.stack = s.stack[:len(s.stack)-1]
+		}
+	case token.SEMICOLON:
+		s.params = nil // a function type, without a body
+	case token.DEFINE:
+		if names := defineNames(t); i < 2*len(names) {
+			return // the item's own: names of the top level
+		}
+		for j := i - 1; j >= 0 && t[j].tok == token.IDENT; j -= 2 {
+			s.declare(t[j].lit, !s.emitter(i+1))
+			if j == 0 || t[j-1].tok != token.COMMA {
+				break
+			}
+		}
+	case token.VAR, token.CONST:
+		if i == 0 {
+			return // the item's own
+		}
+		for _, n := range declNames(t[i+1:]) {
+			s.declare(n.lit, true)
+		}
+	case token.FUNC:
+		if i < s.sigEnd {
+			return // the type of a parameter
+		}
+		// The receiver, the parameters and the results are in the
+		// parentheses up to the body. The types of unnamed ones are taken
+		// for names too: they name no event.
+		s.params = nil
+		depth := 0
+		for j := i + 1; j < len(t); j++ {
+			s.sigEnd = j
+			switch t[j].tok {
+			case token.LPAREN:
+				depth++
+			case token.RPAREN:
+				depth--
+			case token.IDENT:
+				if depth == 1 && (t[j-1].tok == token.LPAREN || t[j-1].tok == token.COMMA) {
+					s.params = append(s.params, t[j].lit)
 				}
-			case token.VAR, token.CONST:
-				for _, n := range declNames(t[i+1:]) {
-					out[n.lit] = true
-				}
-			case token.FUNC:
-				// The receiver, the parameters and the results: the
-				// parentheses up to the body.
-				depth := 0
-				for j := i + 1; j < len(t); j++ {
-					switch t[j].tok {
-					case token.LPAREN:
-						depth++
-					case token.RPAREN:
-						depth--
-					case token.IDENT:
-						if depth > 0 && (t[j-1].tok == token.LPAREN || t[j-1].tok == token.COMMA) {
-							out[t[j].lit] = true
-						}
-					}
-					if depth == 0 && (t[j].tok == token.LBRACE || t[j].tok == token.SEMICOLON || t[j].tok == token.COMMA) {
-						break
-					}
-				}
+			}
+			if depth < 0 || depth == 0 && (t[j].tok == token.LBRACE || t[j].tok == token.SEMICOLON || t[j].tok == token.COMMA) {
+				break
 			}
 		}
 	}
-	return out
 }
 
 // exposes returns the names the block exposes: the string literals that are
