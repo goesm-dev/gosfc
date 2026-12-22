@@ -42,7 +42,8 @@ vue/, astro/        アプリが使う Go のパッケージ。vue はコンポ�
                     astro は Astro のグローバルとエンドポイント・ミドルウェアのコンテキスト
 internal/synth/     <script setup lang="go"> と .astro の Go → synthetic Go（go/scanner のみ使用）
 packages/vite/      @gosfc/vite: Vite plugin。src/compile.js が SFC と .astro の変換の中心、
-                    src/program.js がアプリの Go を環境ごとに 1 つの goesm プログラムにまとめる、
+                    src/program.js がアプリの Go を環境ごとに 1 つの goesm プログラムにまとめ、ブラウザ向けのビルドでは
+                    コンポーネントの間で分ける、
                     src/goesm.js が goesm との唯一の境界、runtime/bridge.js が template binding、
                     runtime/astro.js が Go のフロントマターの binding、runtime/convert.js が両者のバインディングの値と props、
                     src/language.js（vue-language-plugin.cjs）が vue-tsc から見た Go のコンポーネントの型（§13）、
@@ -75,7 +76,8 @@ tests/              Node のテスト（Astro build、Vite build / SSR / HMR、�
 
 6. 以降は普通の Vue SFC として `@vitejs/plugin-vue` がテンプレート / スタイルをコンパイルします。`go:` のインポートはプラグインが goesm の出力（仮想モジュール、id は `gosfc:goesm/<import path>.ts`、ランタイムは `gosfc:goesm/@goesm/runtime/*.ts`）に解決し、TypeScript は Vite 自身の変換に任せます。goesm がパッケージに出力するコードはプログラム全体に依存します（どのメソッドがインターフェース経由で呼ばれるか、関数値がブロックしうるか）。そのためコンポーネントごとに別のプログラムにすると、共有するパッケージをプログラムごとに出力して実行することになり、パッケージの変数もプログラムごとに別になってしまいます。1 つのプログラムなら各パッケージを 1 回だけ変換するので、Go のバイナリと同じく、パッケージレベルの `vue.Ref` はどのコンポーネントにとっても 1 つの Ref です（Vite のルートに複数の Go モジュールがある場合、2 つ目以降のプログラムは id に番号を付けます）。
 7. `.vue` 以外のモジュール（`.js`、`.ts`、`.astro`）が `go:<import path>` をインポートしている場合、そのパッケージは、インポートしたファイルが属する Go モジュールのプログラムのエントリーになります。`.go` ファイルはそのモジュールの watch 対象になり、編集するとモジュールが読み直されます。
-8. プログラムは、Vite のルートをスキャンして見つかったもの（`.vue` と `.astro` の Go ブロック、JavaScript のモジュールの `go:` のインポート）から始めます。隠しディレクトリ、`node_modules`、ビルドの出力先、Cargo の `target` のように `CACHEDIR.TAG` のあるディレクトリは飛ばします。こうすると最初のコンパイルからアプリ全体になり、不完全なプログラムのモジュールを配信することがありません。Go がコンパイルできないブロックはプログラムから外し、そのファイルだけのエラーとして報告します。`.go` ファイルのエラーはすべてのブロックのエラーになります。
+8. プログラムは、Vite のルートをスキャンして見つかったもの（`.vue` と `.astro` の Go ブロック、JavaScript のモジュールの `go:` のインポート）から始めます。隠しディレクトリ、`node_modules`、ビルドの出力先、Cargo の `target` のように `CACHEDIR.TAG` のあるディレクトリは飛ばします。ビルドでは、これらのファイルのインポートをルートの外と `node_modules` の中までたどります。こうすると最初のコンパイルからアプリ全体になり、不完全なプログラムのモジュールを配信することがありません。Go がコンパイルできないブロックはプログラムから外し、そのファイルだけのエラーとして報告します。`.go` ファイルのエラーはすべてのブロックのエラーになります。
+9. ブラウザ向けのビルド（watch でないもの）では、プログラムのエントリーの間で分けたモジュールを配信します（`emit-ts -parts`、§5）。パッケージのうち同じコンポーネントが使うものを 1 つのモジュールにまとめ、`gosfc:goesm/<import path>.ts`、`<import path>$1.ts` のように配信します。バンドラーは 1 つのモジュールを 1 つのチャンクに入れるので、分けないと、ページは共有するパッケージのうちほかのページだけが使うものまで読み込みます。パッケージの初期化が入るもの以外は副作用のないモジュールとして配信するので、どこからも使われないものはバンドラーが落とします。分け方は最初のコンパイルで決まります。スキャンで見つからないコンポーネント（ルートの外にあり、計算したパスやプラグインでインポートするもの）に Vite が着いたときには、モジュールの一部がもう読まれているからです。そこで、分けたモジュールはそのまま残し、後から加わったパッケージは分けずに配信します。後から加わったパッケージは、分けたパッケージを `<import path>$all.ts` からインポートします。このモジュールは、分けたモジュールすべてのエクスポートを再エクスポートします。後から加わるものによって、配信済みのモジュールの内容が変わる場合（それまでどこからも呼ばれなかったメソッドが必要になるなど）は、パッケージ名を示すエラーでビルドが失敗します。
 
 ## 4. synthetic Go
 
@@ -120,11 +122,13 @@ return func(gosfcBinding string) any {
 境界は `packages/vite/src/goesm.js` の 1 ファイルだけです。gosfc は goesm の CLI を、アプリの go.mod の tool ディレクティブで固定された版で呼びます（`go tool -n goesm` でビルド済みバイナリを得る）。
 
 ```
-goesm emit-ts -overlay <overlay.json> -o <dir> ./<rel>/_gosfc/<name>_vue ... <go: の import path> ...
+goesm emit-ts -overlay <overlay.json> -o <dir> [-parts <parts dir>] ./<rel>/_gosfc/<name>_vue ... <go: の import path> ...
   入力:  overlay.json は go command 標準の -overlay 形式 {"Replace": {"/abs/.../setup.go": "<一時ファイル>", ...}}
          指定したパッケージはすべて 1 つのプログラムのエントリーになる（goesm v0.0.1-beta.5 以降）
   出力:  <dir>/<import path>.ts (+ .ts.map)      Go package ごとに 1 module、map は .vue / .go を指す
          <dir>/@goesm/runtime/*.ts               goesm runtime（module 間と runtime への import は相対 `.ts` 指定）
+         <parts dir>/<import path>.ts, $1.ts ... 同じ module を、使う entry の間で分けたもの。ブラウザ向けのビルドで使う
+                                                 （goesm v0.0.1-beta.9 より後）
   失敗:  exit 1、stderr に "<file>:<line>:<col>: <message> [<layer>]"（layer は go/parser・go/types・go list・goesm lowering）
 ```
 
