@@ -148,7 +148,19 @@ export async function compileSfc(code, filename, opts) {
   const hash = createHash("sha256");
   for (const m of res.modules) if (m.importPath === importPath) hash.update(m.code);
   const version = JSON.stringify(hash.digest("hex").slice(0, 16));
-  const useGo = `__gosfc_useGo(__gosfc_setup, ${version}, ${vb.scope?.passesOn ?? true}`;
+  // A function of the block is a function of the glue, which Vue's compiler
+  // sees is one: the template calls it without asking whether it is a ref.
+  // A variable, which may change, is a ref.
+  let funcs = 0;
+  const bindings = (synth.bindings ?? [])
+    .filter((b) => !vb.used || vb.used.includes(b.name))
+    .map((b) => {
+      const name = JSON.stringify(b.name);
+      if (b.kind === "func" && !b.assigned) return `const ${b.name} = (...args) => __gosfc.call(${funcs++}, ${name}, args);`;
+      if (b.kind === "const" || (b.kind === "import" && !b.assigned)) return `const ${b.name} = __gosfc.constant(${name});`;
+      return `const ${b.name} = __gosfc.binding(${name});`;
+    });
+  const useGo = `__gosfc_useGo(__gosfc_setup, ${version}, ${vb.scope?.passesOn ?? true}, ${funcs}`;
   const glue = synth.props
     ? [
         "",
@@ -174,18 +186,7 @@ export async function compileSfc(code, filename, opts) {
   // declares them itself.
   const emits = synth.emits && !(await declaresEmits(descriptor.script)) ? `defineEmits(${JSON.stringify(synth.emits)});` : "";
   if (emits) glue.push(emits);
-  // A function of the block is a function of the glue, which Vue's compiler
-  // sees is one: the template calls it without asking whether it is a ref.
-  // A variable, which may change, is a ref.
-  const bindings = (synth.bindings ?? []).filter((b) => !vb.used || vb.used.includes(b.name));
-  glue.push(
-    ...bindings.map((b, i) => {
-      const name = JSON.stringify(b.name);
-      if (b.kind === "func" && !b.assigned) return `const ${b.name} = (...args) => __gosfc.call(${i}, ${name}, args);`;
-      if (b.kind === "const" || (b.kind === "import" && !b.assigned)) return `const ${b.name} = __gosfc.constant(${name});`;
-      return `const ${b.name} = __gosfc.binding(${name});`;
-    }),
-  );
+  glue.push(...bindings);
   // Keep the line count so positions after the block do not move.
   const lines = block.content.split("\n").length;
   while (glue.length < lines) glue.push("");

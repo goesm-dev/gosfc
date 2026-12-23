@@ -29,9 +29,12 @@
 // the components' modules import.
 
 import { Kind, classTypes } from "gosfc:goesm/@goesm/runtime/index.ts";
-import { goToJS } from "gosfc:goesm/@goesm/runtime/jsabi.ts";
+import * as jsabi from "gosfc:goesm/@goesm/runtime/jsabi.ts";
+
+const { goToJS } = jsabi;
 
 const VIEW = Symbol("gosfc handle");
+let views = false; // whether a view was made, for unview
 
 /**
  * Whether Vue leaves x as it is: a component's public instance or what it
@@ -66,26 +69,127 @@ const isProxy = (x) => x.__v_raw !== undefined;
 export const isJSFunction = (x) => Object.keys(x).length > 0;
 
 /**
- * Calls the Go function f with the handles of its view arguments. The result
- * is as the ABI converts it, or the Promise of what is shown of it for a Go
- * function that blocks (channels, ...).
- * @param {(...args: any[]) => any} f
+ * What a component's lookup function gives for a function: a JavaScript
+ * function that calls it, or, with a goesm that has callGoMethod (newer than
+ * v0.0.1-beta.9), the interface value that holds it.
+ * @typedef {((...args: any[]) => any) | { t: object, v: object }} GoFunc
+ */
+
+/**
+ * The lookup function of a component: func gives the function of a binding,
+ * value the value of any as the ABI converts it, and read what the template
+ * is shown of it (toTemplate), or of the value of the Ref it is.
+ * @typedef {{
+ *   func: (name: string) => GoFunc,
+ *   value: (name: string) => any,
+ *   read: (name: string, host: Host, before: unknown, place: { type?: object }) => unknown,
+ * }} Lookup
+ */
+
+/**
+ * @param {(name: string) => any} f what the setup function returned
+ * @returns {Lookup}
+ */
+export function lookupOf(f) {
+  const go = jsabi.goFuncOf?.(f);
+  if (go && jsabi.callGoMethod) return new GoLookup(go);
+  return {
+    func: f,
+    value: f,
+    read(name, host, before) {
+      const v = f(name);
+      return toTemplate(isRef(v) ? v.Get() : v, host, before);
+    },
+  };
+}
+
+/**
+ * Reads the values of a component without converting what did not change, and
+ * without a JavaScript function for each function of each component.
+ */
+class GoLookup {
+  constructor(go) {
+    this.go = go;
+  }
+  func(name) {
+    return this.go(jsabi.jsString(name));
+  }
+  value(name) {
+    const x = this.func(name);
+    return x === null ? null : goToJS(x.t, x.v, true);
+  }
+  read(name, host, before, place) {
+    const x = this.func(name);
+    if (x === null) return null;
+    const { t, v } = x;
+    // A variable of type any may hold a value of another type now.
+    if (place.type !== t) before = undefined;
+    place.type = t;
+    if (t.methods.has("GosfcRef")) return jsabi.callGoMethod(x, "Get", [], (t, v) => goTo(toTemplate, t, v, host, before));
+    return goTo(toTemplate, t, v, host, before);
+  }
+}
+
+/** Whether a value is a vue.Ref or vue.Computed (package github.com/goesm-dev/gosfc/vue). */
+export function isRef(v) {
+  return v !== null && typeof v === "object" && typeof v.GosfcRef === "function";
+}
+
+/**
+ * What shown, toTemplate or show, makes of the Go value v of type t. A value
+ * without handles need not be converted to be compared with the one before.
+ * @param {typeof toTemplate} shown
+ * @param {object} t
+ * @param {unknown} v
+ * @param {Host} [host]
+ * @param {unknown} [before]
+ */
+function goTo(shown, t, v, host, before) {
+  return jsabi.copies(t) ? jsabi.goToJSAgain(t, v, before ?? null) : shown(goToJS(t, v, true), host, before);
+}
+
+/**
+ * Whether the results of f are known to be no objects.
+ * @param {GoFunc} f
+ */
+export function isScalar(f) {
+  const rs = f.t?.results;
+  return rs !== undefined && (rs.length === 0 || (rs.length === 1 && (rs[0].kind === Kind.String || rs[0].kind <= Kind.Float64)));
+}
+
+/**
+ * Calls the Go function f as the ABI does.
+ * @param {GoFunc} f
+ * @param {any[]} args
+ */
+export const invoke = (f, args) => (typeof f === "function" ? f(...args) : jsabi.callGoFunc(f, args));
+
+/**
+ * Calls the Go function f with the handles of its view arguments, and shows
+ * the result, or the Promise of it for a Go function that blocks (channels,
+ * ...).
+ * @param {GoFunc} f
  * @param {any[]} args
  * @param {Host} [host]
+ * @param {unknown} [before] what was shown of the call before
  */
-export function callGo(f, args, host) {
+export function callGo(f, args, host, before) {
   let r;
+  let several = false; // whether r is an array of the results
+  const js = typeof f === "function";
   try {
-    r = args.length === 0 ? f() : f(...args.map(unview));
+    if (views && args.length > 0) args = args.map(unview);
+    r = js ? f(...args) : jsabi.callGoFunc(f, args, isScalar(f) ? undefined : (t, v, i) => goTo(show, t, v, host, i === undefined ? before : ((several = true), before?.[i])));
   } catch (e) {
     host?.changed();
     throw e;
   }
+  // Without callGoFunc, the result is only converted yet.
   if (r instanceof Promise) {
     return r.then(
       (v) => {
         host?.changed();
-        return show(v, host);
+        return js ? show(v, host) : v;
       },
       (e) => {
         host?.changed();
@@ -94,7 +198,8 @@ export function callGo(f, args, host) {
     );
   }
   host?.changed();
-  return r;
+  if (js) return show(r, host, before);
+  return several && before !== undefined && r.every((x, i) => Object.is(x, before[i])) ? before : r;
 }
 
 /**
@@ -106,11 +211,7 @@ export function callGo(f, args, host) {
  */
 export function toTemplate(x, host, before) {
   if (typeof x !== "function") return show(x, host, before);
-  if (isJSFunction(x)) return x;
-  return (...args) => {
-    const r = callGo(x, args, host);
-    return r instanceof Promise ? r : show(r, host);
-  };
+  return isJSFunction(x) ? x : (...args) => callGo(x, args, host);
 }
 
 /**
@@ -121,7 +222,7 @@ export function toTemplate(x, host, before) {
  * @param {unknown} x
  */
 export function unview(x) {
-  return x !== null && typeof x === "object" ? unviewIn(x, new Map()) : x;
+  return views && x !== null && typeof x === "object" ? unviewIn(x, new Map()) : x;
 }
 
 /**
@@ -255,8 +356,9 @@ function sameData(x, y) {
 
 /** The view of the handle h of struct type t. */
 function view(h, t, showing, before) {
-  const views = (showing.views ??= new Map());
-  const seen = views.get(h);
+  views = true;
+  const made = (showing.views ??= new Map());
+  const seen = made.get(h);
   if (seen) return seen;
   const { host } = showing;
   const fields = goToJS(t, h, true);
@@ -264,11 +366,11 @@ function view(h, t, showing, before) {
   // A view of the same object with the same plain fields. One with objects in
   // it is made again: what its getters returned is older.
   if (before && before[VIEW] === h && keys.every((k) => (fields[k] === null || typeof fields[k] !== "object") && Object.is(fields[k], before[k]))) {
-    views.set(h, before);
+    made.set(h, before);
     return before;
   }
   const v = {};
-  views.set(h, v);
+  made.set(h, v);
   Object.defineProperty(v, VIEW, { value: h });
   for (const k of keys) {
     const f = fields[k];

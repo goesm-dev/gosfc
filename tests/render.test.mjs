@@ -75,8 +75,10 @@ test("only the components whose values changed render again", { skip: !existsSyn
 
       // A function that the block gives another value.
       assert.equal(await text(".speak"), "hey");
+      assert.equal(await text(".shape"), '{"N":1,"M":2} [{"N":1},["hey"]] 3');
       await click(".louder");
       assert.equal(await text(".speak"), "HEY");
+      assert.equal(await text(".shape"), '{"N":1} [{"N":1},["HEY"]] 3');
       assert.deepEqual(await updates(), []);
 
       // Props by their Go names and of an embedded struct; one left out has
