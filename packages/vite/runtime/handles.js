@@ -70,7 +70,7 @@ export const isJSFunction = (x) => Object.keys(x).length > 0;
 
 /**
  * What a component's lookup function gives for a function: a JavaScript
- * function that calls it, or, with a goesm that has callGoFunc (newer than
+ * function that calls it, or, with a goesm that has callGoMethod (newer than
  * v0.0.1-beta.9), the interface value that holds it.
  * @typedef {((...args: any[]) => any) | { t: object, v: object }} GoFunc
  */
@@ -92,7 +92,7 @@ export const isJSFunction = (x) => Object.keys(x).length > 0;
  */
 export function lookupOf(f) {
   const go = jsabi.goFuncOf?.(f);
-  if (go && jsabi.copies) return new GoLookup(go);
+  if (go && jsabi.callGoMethod) return new GoLookup(go);
   return {
     func: f,
     value: f,
@@ -125,8 +125,7 @@ class GoLookup {
     // A variable of type any may hold a value of another type now.
     if (place.type !== t) before = undefined;
     place.type = t;
-    const get = t.methods?.has("GosfcRef") && t.methods.get("Get");
-    if (get) return jsabi.callGoFunc({ t: get.type, v: get.fn }, [], (t, v) => goTo(toTemplate, t, v, host, before), v);
+    if (t.methods.has("GosfcRef")) return jsabi.callGoMethod(x, "Get", [], (t, v) => goTo(toTemplate, t, v, host, before));
     return goTo(toTemplate, t, v, host, before);
   }
 }
