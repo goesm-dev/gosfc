@@ -175,10 +175,11 @@ export const invoke = (f, args) => (typeof f === "function" ? f(...args) : jsabi
  */
 export function callGo(f, args, host, before) {
   let r;
+  let several = false; // whether r is an array of the results
   const js = typeof f === "function";
   try {
     if (views && args.length > 0) args = args.map(unview);
-    r = js ? f(...args) : jsabi.callGoFunc(f, args, isScalar(f) ? undefined : (t, v, i) => goTo(show, t, v, host, i === undefined ? before : undefined));
+    r = js ? f(...args) : jsabi.callGoFunc(f, args, isScalar(f) ? undefined : (t, v, i) => goTo(show, t, v, host, i === undefined ? before : ((several = true), before?.[i])));
   } catch (e) {
     host?.changed();
     throw e;
@@ -197,7 +198,8 @@ export function callGo(f, args, host, before) {
     );
   }
   host?.changed();
-  return js ? show(r, host, before) : r;
+  if (js) return show(r, host, before);
+  return several && before !== undefined && r.every((x, i) => Object.is(x, before[i])) ? before : r;
 }
 
 /**

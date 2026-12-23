@@ -9,6 +9,7 @@
     <Row v-for="it in items" :key="it.id" where="ref" :item="it" :info="InfoOf(it.id)" />
     <Row v-for="it in plain" :key="it.id" where="var" :item="it" />
     <Row where="func" :item="First()" />
+    <Row where="pair" :item="Pair()[0]" :info="Pair()" />
     <p class="speak">{{ Speak() }}</p>
     <p class="shape">{{ JSON.stringify(shape) }} {{ JSON.stringify(Two()) }} {{ level }}</p>
     <Detail v-bind="Given()" class="detail" />
@@ -80,6 +81,8 @@ func InfoOf(id string) *Info {
 }
 
 func First() Item { return plain[0] }
+
+func Pair() (Item, []Item) { return plain[0], plain }
 
 // Louder gives a declared function another value, and shape one of another
 // type, with a field less.
