@@ -59,13 +59,12 @@ export function launch() {
 
 // Runs in the page: mounts the board and times it, then the updates.
 async function run(count) {
-  // Vue updates the page in a microtask, so it is up to date in the next task.
-  const settle = () =>
-    new Promise((resolve) => {
-      const c = new MessageChannel();
-      c.port1.onmessage = resolve;
-      c.port2.postMessage(0);
-    });
+  // Vue updates the page in a microtask, so it is up to date some microtasks
+  // later. A task would come after a frame now and then, whose style and
+  // layout are the same on both sides.
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await null;
+  };
   const time = async (f) => {
     const t = performance.now();
     f();

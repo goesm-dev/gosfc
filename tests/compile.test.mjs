@@ -49,7 +49,7 @@ button { color: red; }
   const r = await compileSfc(source, file, { root: app });
   assert.match(r.code, /<script setup lang="ts">/);
   assert.match(r.code, /const total = __gosfc\.binding\("total"\);/);
-  assert.match(r.code, /const Increment = \(\.\.\.args\) => __gosfc\.call\(1, "Increment", args\);/);
+  assert.match(r.code, /const Increment = \(\.\.\.args\) => __gosfc\.call\(0, "Increment", args\);/);
   assert.match(r.code, /from "go:example\.com\/fixture\/src\/_gosfc\/tmpcounter_vue"/);
   assert.ok(r.code.startsWith(source.slice(0, source.indexOf("<script"))), "template changed");
   assert.ok(r.code.endsWith(source.slice(source.indexOf("</script>"))), "style changed");
@@ -177,7 +177,7 @@ _ = cart.Total(nil)
 `;
   const file = component("TmpNoBindings.vue", source);
   const r = await compileSfc(source, file, { root: app });
-  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", false\);/);
+  assert.match(r.code, /__gosfc_useGo\(__gosfc_setup, "[0-9a-f]+", false, 0\);/);
   assert.doesNotMatch(r.code, /__gosfc\.binding/);
 });
 

@@ -34,7 +34,7 @@
 
 import { computed, getCurrentInstance, onBeforeUpdate, onUpdated, shallowRef, toRaw } from "vue";
 import { defaultToGo, propNames, propToGo } from "gosfc:convert.js";
-import { callGo, isJSFunction, show, toTemplate, unview } from "gosfc:handles.js";
+import { callGo, invoke, isJSFunction, isRef, isScalar, lookupOf, toTemplate, unview } from "gosfc:handles.js";
 
 /**
  * A field of Props: its key in the props object, the name it is declared by
@@ -83,18 +83,19 @@ class Bridge {
   /**
    * @param {import("vue").ComponentInternalInstance} instance
    * @param {boolean} passesOn
+   * @param {number} funcs how many functions the glue calls by index
    */
-  constructor(instance, passesOn) {
+  constructor(instance, passesOn, funcs) {
     this.instance = instance;
     this.passesOn = passesOn;
     // Go state may have changed whenever this has.
     this.version = shallowRef(0);
     this.patching = false;
     this.guarded = false; // whether patching is kept
-    /** @type {(name: string) => any} */
+    /** @type {import("gosfc:handles.js").Lookup} */
     this.lookup = null;
-    /** @type {((...args: any[]) => any)[]} The functions called so far, by their index in the glue. */
-    this.funcs = [];
+    /** @type {import("gosfc:handles.js").GoFunc[]} The functions called so far, by their index in the glue. */
+    this.funcs = new Array(funcs);
     /** @type {unknown[] | null} The last results of functions without arguments, by the same index. */
     this.results = null;
     // Those of calls with arguments, by function and arguments, in the
@@ -113,7 +114,7 @@ class Bridge {
     this.props = null;
     /** @type {unknown[] | null} What the Go side has of them, by field. */
     this.given = null;
-    /** @type {((props: Record<string, unknown>, key: string) => boolean) | null} */
+    /** @type {import("gosfc:handles.js").GoFunc | null} */
     this.setProps = null;
   }
 
@@ -156,19 +157,19 @@ class Bridge {
   call(i, name, args) {
     // A render that calls a Go function shows Go state.
     this.version.value;
-    const f = (this.funcs[i] ??= this.lookup(name));
-    const r = callGo(f, args, this);
-    if (r === null || typeof r !== "object" || r instanceof Promise) return r;
+    const f = (this.funcs[i] ??= this.lookup.func(name));
     // What a child component or a directive receives is compared with what
     // it received before.
-    if (!this.passesOn || !getCurrentInstance()) return show(r, this);
+    if (!this.passesOn || isScalar(f) || !getCurrentInstance()) return callGo(f, args, this);
     if (args.length === 0) {
       const results = (this.results ??= []);
-      return (results[i] = show(r, this, results[i]));
+      const v = callGo(f, args, this, results[i]);
+      if (!(v instanceof Promise)) results[i] = v;
+      return v;
     }
     let key = String(i);
     for (const a of args) {
-      if (a !== null && typeof a === "object") return show(r, this);
+      if (a !== null && typeof a === "object") return callGo(f, args, this);
       key += "\0" + String(a);
     }
     if (!this.calls || this.tree !== this.instance.subTree) {
@@ -176,8 +177,8 @@ class Bridge {
       this.callsBefore = this.calls;
       this.calls = new Map();
     }
-    const v = show(r, this, this.calls.get(key) ?? this.callsBefore?.get(key));
-    this.calls.set(key, v);
+    const v = callGo(f, args, this, this.calls.get(key) ?? this.callsBefore?.get(key));
+    if (!(v instanceof Promise)) this.calls.set(key, v);
     return v;
   }
 
@@ -187,12 +188,11 @@ class Bridge {
    * @param {string} name
    */
   constant(name) {
-    const v = this.lookup(name);
+    const v = this.lookup.value(name);
     if (typeof v !== "function" || isJSFunction(v)) return v;
     return (...args) => {
       this.version.value;
-      const r = callGo(v, args, this);
-      return r instanceof Promise ? r : show(r, this);
+      return callGo(v, args, this);
     };
   }
 
@@ -209,20 +209,17 @@ class Bridge {
    * @param {string} name
    */
   binding(name) {
-    const read = () => {
-      this.version.value; // read again after any Go call
-      return this.lookup(name);
-    };
+    const place = {};
     return computed({
       get: (before) => {
-        const v = read();
+        this.version.value; // read again after any Go call
         // A Go function held by a Ref changes Go state like any other.
         // A pointer to a struct with methods is shown as a view of its
         // fields and methods (handles.js).
-        return toTemplate(isRef(v) ? v.Get() : v, this, before);
+        return this.lookup.read(name, this, before, place);
       },
       set: (x) => {
-        const v = read();
+        const v = this.lookup.value(name);
         if (!isRef(v) || typeof v.Set !== "function") throw new TypeError(`${name} is not a vue.Ref; only a Ref can be written from the template`);
         // ref="..." sets the same element after every render; only a new
         // value updates what read the Ref.
@@ -261,9 +258,9 @@ class Bridge {
       if (Object.is(v, given[i])) continue;
       given[i] = v;
       changed = true;
-      this.setProps ??= this.lookup("gosfc:props");
+      this.setProps ??= this.lookup.func("gosfc:props");
       // synth does not know the fields of an embedded struct.
-      if (!this.setProps(setField({}, fields[i], v), fields[i].key)) this.setProps(this.goProps(), "");
+      if (!invoke(this.setProps, [setField({}, fields[i], v), fields[i].key])) invoke(this.setProps, [this.goProps(), ""]);
     }
     if (changed) this.version.value++;
   }
@@ -300,26 +297,21 @@ function setField(o, f, v) {
  *   the generated script changes when the Go code does (HMR)
  * @param {boolean} passesOn whether the template gives components or
  *   directives values, which they compare by identity (compile.js)
+ * @param {number} funcs how many functions the glue calls by index
  * @param {() => Record<string, unknown>} [props] zero value of the block's Props
  * @param {Record<string, unknown>} [declared] the Vue props the Props fields are declared as
  */
-export function useGo(setup, _version, passesOn, props, declared) {
+export function useGo(setup, _version, passesOn, funcs, props, declared) {
   const instance = getCurrentInstance();
-  const bridge = new Bridge(instance, passesOn);
+  const bridge = new Bridge(instance, passesOn, funcs);
   instance.gosfc = bridge; // for vue.Expose
   if (props) {
     // Read by the vue package's watchers and computeds made during setup.
     instance.gosfcProps = bridge;
-    bridge.lookup = setup(bridge.startProps(fieldsOf.get(props), declared));
+    bridge.lookup = lookupOf(setup(bridge.startProps(fieldsOf.get(props), declared)));
     onBeforeUpdate(() => bridge.syncProps());
   } else {
-    bridge.lookup = setup();
+    bridge.lookup = lookupOf(setup());
   }
   return bridge;
-}
-
-// isRef reports whether a binding value is a vue.Ref of the gosfc vue
-// package (a goesm handle with the marker method GosfcRef).
-function isRef(v) {
-  return v !== null && typeof v === "object" && typeof v.GosfcRef === "function";
 }

@@ -69,9 +69,9 @@ tests/              Node のテスト（Astro build、Vite build / SSR / HMR、�
    ```ts
    import { GosfcSetup as __gosfc_setup } from "go:example.com/app/src/features/cart/_gosfc/summary_vue";
    import { useGo as __gosfc_useGo } from "gosfc:bridge.js";
-   const __gosfc = __gosfc_useGo(__gosfc_setup, "7a4085be24760462", false);
+   const __gosfc = __gosfc_useGo(__gosfc_setup, "7a4085be24760462", false, 1);
    const total = __gosfc.binding("total");
-   const Clear = (...args) => __gosfc.call(1, "Clear", args);
+   const Clear = (...args) => __gosfc.call(0, "Clear", args);
    ```
 
 6. 以降は普通の Vue SFC として `@vitejs/plugin-vue` がテンプレート / スタイルをコンパイルします。`go:` のインポートはプラグインが goesm の出力（仮想モジュール、id は `gosfc:goesm/<import path>.ts`、ランタイムは `gosfc:goesm/@goesm/runtime/*.ts`）に解決し、TypeScript は Vite 自身の変換に任せます。goesm がパッケージに出力するコードはプログラム全体に依存します（どのメソッドがインターフェース経由で呼ばれるか、関数値がブロックしうるか）。そのためコンポーネントごとに別のプログラムにすると、共有するパッケージをプログラムごとに出力して実行することになり、パッケージの変数もプログラムごとに別になってしまいます。1 つのプログラムなら各パッケージを 1 回だけ変換するので、Go のバイナリと同じく、パッケージレベルの `vue.Ref` はどのコンポーネントにとっても 1 つの Ref です（Vite のルートに複数の Go モジュールがある場合、2 つ目以降のプログラムは id に番号を付けます）。
@@ -140,6 +140,7 @@ goesm 側の変更はこの PoC のために 1 つだけです：`build` / `emit
 
 `runtime/bridge.js` が `GosfcSetup()` をコンポーネントインスタンスごとに 1 回呼びます。glue は、変数を Vue の `computed`（`binding`）として、関数を関数（`call`）として、定数とインポートしたコンポーネントをその値（`constant`）として公開します。synth は各バインディングの種類と、関数やインポートした変数にブロックが別の値を代入しうるかどうかを返します。代入しうるものは変数として公開します。
 
+* ルックアップ関数はバインディングの値を `any` で返します。ABI を通すと、関数はコンポーネントごとに新しい JavaScript の関数になり、ほかの値は読むたびに新しいオブジェクトになります。v0.0.1-beta.9 より新しい goesm では、ブリッジはルックアップ関数の元の Go の関数を直接呼び（goesm ランタイムの `goFuncOf`）、インターフェースの値を受け取ります（`runtime/handles.js` の `GoLookup`）。関数は `callGoFunc` で呼び、ほかの値は、前に見せたものと比べながら `goToJSAgain` で変換するので、変わったものの分しかオブジェクトを作りません。対象は、値がコピーとしてだけ渡る型です（`copies`）。ハンドル、関数、`js.Value` を持ちうる値と、それより古い goesm での値は、変換してから `show` で比べます。
 * Go のコードが変更するのは普通の Go 変数で、Vue はそれを観測できません。そこでバインディング経由で Go の関数を呼ぶ（イベントハンドラ、テンプレート内の呼び出し）たびにインスタンスのバージョンを進めます。すると、変数のバインディングは Go から値を読み直し、Go の関数を呼んだレンダーは再び実行されます。Vue 自身のリアクティビティとスケジューラーだけを使い、別のレンダラーやスケジューラーはありません。
 * 値は goesm の JS 呼び出し ABI でテンプレート向けに変換します（Go 文字列 → JS 文字列、スライス → 配列、struct → オブジェクト、関数 → 関数）。これはスナップショットで、JS 側で書き換えても Go の状態は変わりません。Go が `js.Value` に持つ JavaScript の関数も Go の関数と同じく包み、呼び出しが変更を知らせるようにします。ただし、自分のプロパティを持つ関数はそのままテンプレートに渡します。Astro のコンポーネントや Vue の関数コンポーネントは、そのプロパティで見分けられるためです。
 * メソッドを持つ struct 型へのポインタを、ABI は Go のオブジェクトのまま（ハンドルとして）渡します。そのフィールドは Go の名前のまま Go 自身の表現を持っています。そこで `runtime/handles.js` は、値の中の各ハンドルの代わりにビューをテンプレートに見せます。ビューは、struct 型の `goToJS` が変換するフィールド（`js` タグか `json` タグの名前。別のハンドルを持つフィールドは、読んだときにビューを作る）を持つ普通のオブジェクトで、列挙されないエクスポートされたメソッドはハンドルのメソッドを呼び、ほかの呼び出しと同じく変更を知らせます。Go に戻したビュー（Go 関数の引数、`vue.Ref` の `Set`、Go のブロックを持つコンポーネントや Go のフロントマターの props）は、配列や普通のオブジェクトの中にあってもハンドルに戻るので、Go には自分のオブジェクトが届きます。goesm のランタイムの `classTypes`、`Kind`、`goToJS` を使います。
