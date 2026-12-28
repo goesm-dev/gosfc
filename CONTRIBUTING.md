@@ -2,13 +2,13 @@
 
 English | [日本語](CONTRIBUTING.ja.md)
 
-Contributions to gosfc are welcome. You can start with either an issue or a pull request. For large changes or changes that affect the responsibility boundaries, it helps if you discuss the approach in an issue first.
+You can start with either an issue or a pull request. For large changes or changes that affect the responsibility boundaries, discuss the approach in an issue first.
 
-gosfc is at the **PoC stage**. The overview is in [README.md](README.md), and the design and the items not yet implemented are in [ARCHITECTURE.md](ARCHITECTURE.md).
+gosfc is at the PoC stage. The overview is in [README.md](README.md), and the design and the items not yet implemented are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Design principles
 
-The goal of gosfc is not "to create a Go-like frontend language" but **to connect real Go naturally to the Vue SFC ecosystem**. gosfc stays an adapter between Vue SFCs and goesm, and does not take on the responsibilities of other layers.
+gosfc connects Go to the Vue SFC ecosystem. It stays an adapter between Vue SFCs and goesm, and does not take on the responsibilities of other layers.
 
 When in doubt, prioritize in this order:
 

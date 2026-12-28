@@ -2,13 +2,13 @@
 
 [English](CONTRIBUTING.md) | 日本語
 
-gosfc へのコントリビューションを歓迎します。issue、プルリクエストのどちらからでも始めてください。大きな変更や責務境界に関わる変更は、先に issue で方針を相談してもらえると助かります。
+issue とプルリクエストのどちらから始めてもかまいません。大きな変更や責務境界に関わる変更は、先に issue で方針を相談してください。
 
-gosfc は **PoC 段階** です。全体像は [README.ja.md](README.ja.md)、設計と未実装の項目は [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) にあります。
+gosfc は PoC の段階です。全体像は [README.ja.md](README.ja.md)、設計と未実装の項目は [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) にあります。
 
 ## 設計原則
 
-gosfc の目的は「Go 風のフロントエンド言語を作ること」ではなく、**本物の Go を Vue SFC のエコシステムへ自然に接続すること** です。gosfc は Vue SFC と goesm をつなぐアダプターに留め、他のレイヤーの責務を持ち込みません。
+gosfc は Go を Vue SFC のエコシステムに接続します。gosfc は Vue SFC と goesm をつなぐアダプターに留め、他のレイヤーの責務を持ち込みません。
 
 判断に迷ったら、次の順で優先してください。
 
@@ -45,7 +45,7 @@ gosfc の目的は「Go 風のフロントエンド言語を作ること」で�
 
 ## 開発環境
 
-開発ツールは [mise](https://mise.jdx.dev/) で揃えます。Go、Node.js、pnpm のバージョンは `mise.toml` で pin しています。
+開発ツールは [mise](https://mise.jdx.dev/) で揃えます。Go、Node.js、pnpm のバージョンは `mise.toml` で固定しています。
 
 ```sh
 mise install

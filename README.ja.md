@@ -10,7 +10,7 @@
 [![Astro 7](https://img.shields.io/badge/Astro-7-BC52EE?logo=astro&logoColor=white)](https://astro.build/)
 [![goesm](https://img.shields.io/badge/compiled%20by-goesm-00ADD8)](https://github.com/goesm-dev/goesm)
 
-Vue Single File Component の `<script setup>` と、`.astro` ファイルのフロントマターと `<script>` で本物の Go を使うための統合レイヤーです。
+Vue Single File Component の `<script setup>` と、`.astro` ファイルのフロントマターと `<script>` を Go で書けるようにします。
 
 ```vue
 <template>
@@ -33,7 +33,7 @@ total := cart.Total(items)
 </script>
 ```
 
-`.go` は普通の Go パッケージ、インポートは普通の Go のインポートです。Go のコンパイルは [goesm](https://github.com/goesm-dev/goesm)、SFC とテンプレートは Vue tooling、`.astro` のテンプレートは Astro、ビルドは Vite、ページと SSR は Astro が担当します。設計は [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) を見てください。
+`.go` は普通の Go パッケージ、インポートは普通の Go のインポートです。Go のコンパイルは [goesm](https://github.com/goesm-dev/goesm)、SFC とテンプレートは Vue tooling、`.astro` のテンプレートは Astro、ビルドは Vite、ページと SSR は Astro が担当します。設計は [ARCHITECTURE.ja.md](ARCHITECTURE.ja.md) を参照してください。
 
 **状態：PoC。** 未実装の項目は ARCHITECTURE.ja.md の「未実装・未決事項」にあります。
 
@@ -79,12 +79,12 @@ import gosfc from "@gosfc/vite";
 export default { plugins: [gosfc(), vue()] };
 ```
 
-`lang="ts"` や素の `<script setup>` のコンポーネントはそのまま共存できます。gosfc が触るのは `lang="go"` のコンポーネントだけです。
+`lang="ts"` のコンポーネントや通常の `<script setup>` のコンポーネントは、そのまま併用できます。gosfc が変換するのは `lang="go"` のコンポーネントだけです。
 
 ## Go ブロックの書き方
 
 * トップレベルは Vue の `<script setup>` と同じくコンポーネントインスタンスごとに上から 1 回実行されます。`x := ...`、`var`、`const`、`type`、`func F() {...}` が書けます。
-* トップレベルの変数・定数・関数はテンプレートから参照できます。Go 関数をテンプレートから呼ぶ（`@click="Increment"` など）と、表示が Go の値に追従します。値や、呼び出しの引数と戻り値は goesm の[エクスポートされた関数](https://github.com/goesm-dev/goesm/blob/main/docs/js-exports.ja.md)と同じく変換されます。文字列は文字列、スライスは配列、struct は普通のオブジェクトになります。メソッドを持つ struct 型へのポインタは、goesm が Go のオブジェクトのまま JavaScript に渡しますが、テンプレートには `js` タグか `json` タグの名前でフィールドを読める普通のオブジェクト（`{{ Get().x }}`）として見え、メソッドも呼べます（`@click="acct.Deposit(5)"`）。それを Go の関数の引数や、Go で書いた子コンポーネントの props（`Acct *bank.Account` のフィールドに `<Teller :acct="acct" />`）として Go に渡すと、スライスや struct の中にあっても、元の Go のオブジェクトに戻ります。
+* トップレベルの変数・定数・関数はテンプレートから参照できます。テンプレートから Go の関数を呼ぶと、表示は Go の値に追従します。`@click="Increment"` はその例です。値や、呼び出しの引数と戻り値は goesm の[エクスポートされた関数](https://github.com/goesm-dev/goesm/blob/main/docs/js-exports.ja.md)と同じく変換されます。文字列は文字列、スライスは配列、struct は普通のオブジェクトになります。メソッドを持つ struct 型へのポインタは、goesm が Go のオブジェクトのまま JavaScript に渡しますが、テンプレートには `js` タグか `json` タグの名前でフィールドを読める普通のオブジェクト（`{{ Get().x }}`）として見え、メソッドも呼べます（`@click="acct.Deposit(5)"`）。それを Go の関数の引数や、Go で書いた子コンポーネントの props（`Acct *bank.Account` のフィールドに `<Teller :acct="acct" />`）として Go に渡すと、スライスや struct の中にあっても、元の Go のオブジェクトに戻ります。
 * テンプレートが読む名前は宣言されていなければなりません。ブロックのトップレベルの名前、props、テンプレート自身の変数（`v-for`、`v-slot`、`$event`）、Vue がテンプレートで許すグローバル（`Math`、`Date` など）、コンポーネントの `$` プロパティ（`$attrs`、`$slots`、`$t` のようなグローバルプロパティ）、普通の `<script>` のトップレベルの名前のどれかです。それ以外の名前（`<div v-if="missing">`）は、Vue なら `undefined` を読むところで、テンプレート上の位置のコンパイルエラーになります（`export default` を持つ普通の `<script>` はオプションで名前を宣言できるので、そのコンポーネントは調べません）。Vue と同じく、ブロックの名前は同じ名前の props より優先されます。その props は `props.名前` で読めます。グローバルと同じ名前（関数 `Date` など）は、Vue が JavaScript のグローバルを読むので、テンプレートが使うとコンパイルエラーになります。
 * setup と、描画中にテンプレートが呼ぶ Go 関数（`{{ Total() }}`、`:title="Name()"`、`v-if="Ready()"`）と、`vue.NewComputed` のゲッターはブロックしてはいけません。Vue はどれも待てません。そこで待つブロック（`time.Sleep`、チャネル、ミューテックス、インポートした Promise、またはそれらを呼ぶ関数の呼び出し）は、ブロックする呼び出しの連なりを示すコンパイルエラーになります。v0.0.1-beta.9 より後の goesm では、連なりは待つ処理まで続き、インターフェースのメソッドや関数値の呼び出しもたどって、そこから届きうるもののうちブロックするメソッドか関数を挙げます。Computed のゲッターは、ブロックの中と、ブロックが import する Go パッケージの中で調べます。関数値（引数やフィールド）を通って `vue.NewComputed` に届くゲッターがブロックするときは、コンパイルエラーの代わりに、その Computed の `Get` が panic します。ブロックする処理は goroutine で実行し、結果を `vue.Ref` に入れてください。イベントハンドラーはブロックしてもかまいません。
 * `import` で取り込めるのは Go のパッケージだけです。`.astro` ファイルの Go のフロントマターでは、後述のとおり JavaScript のモジュールも import できます。Vue コンポーネントの Go ブロックには、Vue コンポーネント、TypeScript、JavaScript を goesm の [`//goesm:import`](https://github.com/goesm-dev/goesm/blob/main/docs/js-imports.ja.md) ディレクティブで取り込みます。コンポーネントやクラスなどの値は `var` の前に、関数は本体のない関数宣言の前にディレクティブを書きます。関数の引数と戻り値は自動で変換されます。どちらもブロックのほかの名前と同じくテンプレートから使えます。これらはパッケージレベルで宣言されるので、型にはインポートした型、組み込みの型、ブロックで宣言した型を使えます。
@@ -121,7 +121,7 @@ export default { plugins: [gosfc(), vue()] };
 
 ## リアクティビティ: vue パッケージ
 
-Vue は Go の変数を見られません。テンプレートが値を読み直すのは、テンプレート自身が Go を呼んだ後（イベントハンドラ）だけです。ひとりでに変わる状態（タイマー、ゴルーチン、別のコンポーネント）は、パッケージ `github.com/goesm-dev/gosfc/vue` の `vue.Ref` に入れます。
+Vue は Go の変数の変化を検知できません。テンプレートが値を読み直すのは、テンプレート自身が Go を呼んだ後（イベントハンドラ）だけです。タイマー、ゴルーチン、別のコンポーネントによって変わる状態は、パッケージ `github.com/goesm-dev/gosfc/vue` の `vue.Ref` に入れます。
 
 ```vue
 <template>
@@ -399,4 +399,4 @@ cd examples/astro && pnpm dev
 
 ## コントリビューション / ライセンス
 
-コントリビューションの方法と設計原則は [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) を見てください。gosfc は [MIT License](LICENSE) で公開されています。
+コントリビューションの方法と設計原則は [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) を参照してください。gosfc は [MIT License](LICENSE) で公開されています。

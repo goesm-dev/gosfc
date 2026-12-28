@@ -52,8 +52,3 @@ With it, a TypeScript component can import a Go component under vue-tsc and the 
 The props of a Go component are the fields of its `Props`, with the types goesm gives them (from `gosfc.d.ts`, or `any` before the Go has been compiled), and its events are the names it passes to the function `vue.Emitter()` returns.
 
 For Astro, use [`@gosfc/astro`](https://www.npmjs.com/package/@gosfc/astro) instead.
-
-## Documentation
-
-- [gosfc docs](https://goesm.dev/gosfc)
-- [Source repository](https://github.com/goesm-dev/gosfc)
