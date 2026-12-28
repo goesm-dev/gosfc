@@ -10,7 +10,7 @@ English | [日本語](README.ja.md)
 [![Astro 7](https://img.shields.io/badge/Astro-7-BC52EE?logo=astro&logoColor=white)](https://astro.build/)
 [![goesm](https://img.shields.io/badge/compiled%20by-goesm-00ADD8)](https://github.com/goesm-dev/goesm)
 
-An integration layer for using real Go in the `<script setup>` of Vue Single File Components, and in the frontmatter and `<script>` of `.astro` files.
+Write Go in the `<script setup>` of Vue Single File Components, and in the frontmatter and `<script>` of `.astro` files.
 
 ```vue
 <template>

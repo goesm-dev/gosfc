@@ -52,8 +52,3 @@ The TypeScript types of the Go packages that TypeScript imports with `go:` are w
 For vue-tsc and the Vue editor extension to see Go components from TypeScript ones, name the Vue language plugin in `tsconfig.json`: `"vueCompilerOptions": { "plugins": ["@gosfc/astro/vue-language-plugin"] }`. The props of a Go component then have the types goesm gives the fields of its `Props`, read from the file above.
 
 For Vite + Vue without Astro, use [`@gosfc/vite`](https://www.npmjs.com/package/@gosfc/vite) instead.
-
-## Documentation
-
-- [gosfc docs](https://goesm.dev/gosfc)
-- [Source repository](https://github.com/goesm-dev/gosfc)

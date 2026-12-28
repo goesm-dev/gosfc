@@ -2,8 +2,8 @@
 
 English | [日本語](ARCHITECTURE.ja.md)
 
-gosfc is a thin integration layer for treating the `<script setup lang="go">` of a Vue SFC, and the Go frontmatter (`---go`) and `<script lang="go">` of an `.astro` file, as real Go.
-goesm compiles Go, the Vue tooling handles SFCs and templates, Astro handles `.astro` templates, pages and SSR, and Vite / Rolldown handle the build. gosfc only connects them. The diagram below follows a `.vue` file; §9 describes `.astro` files.
+gosfc compiles the `<script setup lang="go">` of a Vue SFC, and the Go frontmatter (`---go`) and `<script lang="go">` of an `.astro` file, as Go.
+goesm compiles Go, the Vue tooling handles SFCs and templates, Astro handles `.astro` templates, pages and SSR, and Vite / Rolldown handle the build. The diagram below follows a `.vue` file; §9 describes `.astro` files.
 
 ## 1. Responsibility boundaries
 
@@ -134,7 +134,7 @@ goesm emit-ts -overlay <overlay.json> -o <dir> [-parts <parts dir>] ./<rel>/_gos
 
 Mapping to the conceptual `Compile(source, context) → { code, map, bindings, diagnostics }`: source = the synthetic Go in the overlay, context = the module directory and the package pattern, code / map = the output modules, diagnostics = stderr. gosfc already knows the bindings when it builds the synthetic Go, so it does not ask goesm for them.
 
-Only one change was made on the goesm side for this PoC: adding `-overlay` to `build` / `emit-ts` (goesm PR #3, merged into main). It uses go/packages' `Overlay` as is, so module and package resolution remain the go command's job. gosfc depends on neither the Go AST nor go/packages.
+goesm's `-overlay` flag of `build` / `emit-ts` uses go/packages' `Overlay` as is, so module and package resolution remain the go command's job. gosfc depends on neither the Go AST nor go/packages.
 
 ## 6. Template bindings
 
@@ -227,7 +227,6 @@ Open questions:
 * The first HMR right after the dev server starts causes a reload even for a template-only change. This is because plugin-vue reads the raw `.vue` from disk during the first transform and stores it in its HMR cache; from the second time on it works as described in §8. Wrapping `parse` through plugin-vue's `compiler` option would fix this, but it means modifying plugin-vue's configuration, so it is on hold.
 * Replacing the HMR context's `read()` relies on Vite passing the same context between plugins in `handleHotUpdate`. If plugin-vue offers an official entry point for inserting "script preprocessing", this should move there.
 * Resolving the `go:` specifier in Vite is handled in gosfc's plugin. If this is considered part of goesm's responsibility for ESM integration, it would be natural to move it to the goesm side, in a form such as `@goesm/vite`.
-* goesm is started once per component, and dependent packages are lowered every time. There is no speedup through caching or a resident process yet.
 
 ## 12. Formatter and editor integration plan
 
